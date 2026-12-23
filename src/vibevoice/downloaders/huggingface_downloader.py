@@ -221,6 +221,8 @@ def _download_sync(
     kwargs = {
         "repo_id": repo_id,
         "local_dir": str(local_path),
+        # The same weights in another format (6 GB for Canary), and pictures.
+        "ignore_patterns": ["*.nemo", "*.png"],
     }
     if token is None:
         token = get_hf_token()

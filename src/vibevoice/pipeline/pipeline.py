@@ -144,6 +144,8 @@ class Pipeline:
             # ─── Stage 2: ASR ────────────────────────────────────────
             check_cancel()
             progress(STAGE_ASR, 0.0)
+            options.speech_regions = speech_segments
+            options.on_progress = lambda percent: progress(STAGE_ASR, percent)
             segments = time_stage(STAGE_ASR, self.asr.transcribe, audio, sample_rate, options, cancel)
             progress(STAGE_ASR, 100.0, f"{len(segments)} text segments")
 

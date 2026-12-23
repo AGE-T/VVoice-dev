@@ -31,6 +31,7 @@ clear ``EngineLoadError`` with install instructions.
 """
 # Import engine packages to trigger registration.
 # Each sub-package's __init__.py registers its engine.
+from . import canary  # noqa: F401  (registers "canary")
 from . import faster_whisper  # noqa: F401  (registers "faster_whisper")
 from . import crisper_whisper  # noqa: F401  (registers "crisper_whisper")
 

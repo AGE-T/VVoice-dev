@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Optional
+from typing import Callable, Optional
 import numpy as np
 
 
@@ -219,6 +219,10 @@ class AsrOptions:
     """
     language: str = "auto"
     hotwords: str = ""
+    # Filled by the pipeline: where speech was found, in seconds (None: unknown),
+    # and a callback for the percentage that is done.
+    speech_regions: Optional[list] = None
+    on_progress: Optional[Callable[[float], None]] = None
     # Advanced transcription options (M2 — wired from UI → engine)
     task: str = "transcribe"          # "transcribe" or "translate"
     beam_size: int = 1                # 1=greedy (fast), 5=balanced, 10=quality
