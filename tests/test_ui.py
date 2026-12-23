@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 import sys
 import time
 from types import ModuleType, SimpleNamespace as NS
@@ -61,8 +62,12 @@ def engines(monkeypatch):
     unloaded = []
 
     class Engine:
+        info = SimpleNamespace(name="x")
         def unload(self): unloaded.append(self)
+        def detect(self, audio, sr, cancel): return [(0.0, len(audio) / sr)]
         def transcribe(self, audio, sr, options, cancel):
+            if options.speech_regions is not None:          # the pass after Stop
+                return [TranscriptSegment(f"Precise {len(audio) / sr:.0f} s.", 0.0, 0.5)]
             return [TranscriptSegment("Igen.", 0.0, 0.5)]   # no confidence
         def diarize(self, segments, audio, sr, cancel):
             for s in segments: s.speaker = "Speaker 1"
@@ -72,15 +77,32 @@ def engines(monkeypatch):
     return unloaded
 
 
-def test_live_worker(qapp, engines):
+def finished(**settings):
     w, final = lp.LiveTranscribeWorker(), []
+    for name, value in settings.items(): setattr(w, name, value)
     w.segments_final.connect(final.extend)
     w.add_chunk(np.zeros(16000, np.float32), 7.0)
     w.finalize()
     w.model_ready.connect(w.stop, Qt.DirectConnection)
     w.run()
-    assert [(s["text"], s["start"], s["speaker"]) for s in final] == [("Igen.", 7.0, "Speaker 1")]
+    return [(s["text"], s["start"], s["speaker"]) for s in final]
+
+
+def test_the_text_after_stop_is_made_from_the_whole_recording(qapp, engines, tmp_path):
+    import soundfile as sf
+    assert finished() == [("Precise 8 s.", 0.0, "Speaker 1")]
+    sf.write(tmp_path / "a.wav", np.zeros(16000 * 9, np.float32), 16000)
+    assert finished(recording_path=str(tmp_path / "a.wav")) == [("Precise 9 s.", 0.0, "Speaker 1")]
     assert engines == []                       # the shared engines stay loaded
+
+
+def test_the_live_text_stays_when_the_second_pass_fails(qapp, engines, monkeypatch):
+    from vibevoice.pipeline.pipeline import Pipeline
+    live = [("Igen.", 7.0, "Speaker 1")]
+    assert finished(quick=True) == live            # the application is closing
+    def fail(*a, **k): raise RuntimeError("out of memory")
+    monkeypatch.setattr(Pipeline, "process_file", fail)
+    assert finished() == live
 
 
 @pytest.fixture

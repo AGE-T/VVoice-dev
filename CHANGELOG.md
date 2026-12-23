@@ -24,6 +24,10 @@
 - Settings that did nothing are gone (theme, interface language, GPU choice, CPU
   fallback, FFmpeg path, updates, telemetry, default export format and folder).
 
+### Better text after a live recording
+- After Stop the whole recording is written down again the way a file is, and
+  replaces the live text. Closing the application skips this.
+
 ### Fixed
 - Live: the chosen microphone is used; it always recorded from the default one.
   The list is refreshed, and headsets are listed. A missing microphone gives a

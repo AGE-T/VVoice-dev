@@ -1,10 +1,9 @@
 """
 VibeVoice Studio — Live Transcription Page
 
-Real-time microphone transcription using the pipeline architecture.
-Captures audio from the microphone, chunks it, and runs the full pipeline
-(Silero VAD + Canary + Pyannote)
-on each chunk for near-real-time transcription with diarization.
+While recording, each piece between two pauses is written down at once.
+After Stop the whole recording goes through the same pipeline as a file, and
+that more precise text, with speakers, replaces the live one.
 
 A pause in the speech ends a chunk, so the text comes in sentence-like pieces.
 """
@@ -508,6 +507,7 @@ class LiveTranscribeWorker(QThread):
     # "Running diarization…" and replace the provisional segments with the
     # final ones (speakers filled in).
     finalization_started = Signal()        # Phase 2 begins (UI shows "Running diarization...")
+    finalization_progress = Signal(str, float)  # (pipeline stage, percent)
     segments_final = Signal(list)          # Final segments WITH speakers (replaces provisional)
     finalization_done = Signal()           # Phase 2 complete (UI can save to history)
 
@@ -527,6 +527,8 @@ class LiveTranscribeWorker(QThread):
         self._audio_buffer: list[tuple[float, np.ndarray]] = []  # (start time, chunk)
         self._all_segments: list = []  # list[TranscriptSegment] (provisional, speaker=None)
         self._finalizing: bool = False  # Phase 2 trigger
+        self.recording_path: str = ""  # WAV file of the session, set when it is closed
+        self.quick: bool = False       # closing the application: keep the live text
         self._speaker_impl: str = ""  # "pyannote" or "pass-through" (from engine_status)
 
     def add_chunk(self, audio: np.ndarray, start_time: float):
@@ -757,11 +759,6 @@ class LiveTranscribeWorker(QThread):
             else:
                 self.msleep(50)
 
-        # ── Phase 2: Finalization ──────────────────────────────────────
-        # Run Pyannote on the FULL accumulated audio, then M2 word-level
-        # speaker attribution on all segments. This produces the same
-        # Conversation as offline mode — speakers are assigned consistently
-        # because Pyannote sees the complete recording.
         if self._finalizing:
             self._run_finalization()
 
@@ -775,97 +772,52 @@ class LiveTranscribeWorker(QThread):
         self.status_update.emit("Transcription engine stopped.")
 
     def _run_finalization(self) -> None:
-        """Phase 2: Run Pyannote on full audio + M2 speaker attribution.
+        """Write the whole recording down again, the way a file is.
 
-        This is the key architectural decision: Pyannote processes the
-        COMPLETE recording in one pass (never per-chunk), producing stable
-        speaker IDs. The M2 algorithm (word-level speaker assignment) then
-        runs on all accumulated segments — identical to offline mode.
-
-        On completion, emits segments_final with the final segments (speakers
-        filled in). If Pyannote is unavailable (pass-through fallback), emits
-        the provisional segments with speaker=None (graceful degradation).
+        The live text was made from short pieces, each without the rest of the
+        recording. If this fails, the live text stays, with speakers if possible.
         """
         self.finalization_started.emit()
-
         try:
-            if not self._audio_buffer or not self._all_segments:
-                self.status_update.emit("No audio to diarize — skipping finalization.")
-                self.segments_final.emit(self._segments_to_dicts())
-                self.finalization_done.emit()
-                return
-
-            # 1. Concatenate all audio chunks into the full session audio
-            full_audio = self._assemble_audio(self._audio_buffer)
-            total_duration = len(full_audio) / SAMPLE_RATE
-            self.status_update.emit(
-                f"🔊 Running speaker diarization on {total_duration:.1f}s of audio…"
-            )
-            logger.info(
-                "Live finalization: %d chunks, %.1fs audio, %d segments",
-                len(self._audio_buffer), total_duration, len(self._all_segments),
-            )
-
-            # 2. Check if Pyannote is available (not pass-through fallback)
-            if self._speaker_impl != "pyannote" or self._speaker_engine is None:
-                self.status_update.emit(
-                    "⚠ Speaker diarization unavailable (Pyannote not loaded). "
-                    "Transcript saved without speaker labels."
-                )
-                logger.warning(
-                    "Live finalization: speaker engine is %s (not pyannote) — "
-                    "skipping diarization",
-                    self._speaker_impl,
-                )
-                self.segments_final.emit(self._segments_to_dicts())
-                self.finalization_done.emit()
-                return
-
-            # 3. Run Pyannote diarize() on the FULL audio
-            # This runs Pyannote → extracts speaker turns → runs M2 word-level
-            # speaker attribution (assigns speaker to each word + derives
-            # segment speaker via majority vote). Modifies segments IN-PLACE.
-            # The segments' timestamps are already absolute (fixed in Phase 1),
-            # so the M2 algorithm (which matches word midpoints against speaker
-            # turn intervals) works correctly.
-            from ...pipeline.types import CancelToken
-            cancel = CancelToken()
-
-            self._speaker_engine.diarize(
-                self._all_segments,  # modified in-place (speaker field added)
-                full_audio,
-                SAMPLE_RATE,
-                cancel,
-            )
-
-            # Count unique speakers for the status message
-            speakers = set()
-            for seg in self._all_segments:
-                if seg.speaker:
-                    speakers.add(seg.speaker)
-
-            self.status_update.emit(
-                f"✅ Diarization complete — {len(speakers)} speaker(s) detected."
-            )
-            logger.info(
-                "Live finalization complete: %d speakers detected: %s",
-                len(speakers), sorted(speakers),
-            )
-
-            # 4. Emit the final segments (with speakers)
-            self.segments_final.emit(self._segments_to_dicts())
-            self.finalization_done.emit()
-
+            if self._audio_buffer:
+                audio = self._recorded_audio()
+                again = [] if self.quick else self._transcribe_again(audio)
+                if again:
+                    self._all_segments = again
+                elif self._all_segments and self._speaker_impl == "pyannote":
+                    self._speaker_engine.diarize(self._all_segments, audio, SAMPLE_RATE, None)
         except Exception as e:
             logger.exception("Live finalization failed")
             self.error.emit(f"Finalization failed: {e}")
-            # Still emit the segments (without speakers) so the session isn't lost
-            self.segments_final.emit(self._segments_to_dicts())
-            self.finalization_done.emit()
-        finally:
-            # Free the audio buffer (can be large for long sessions)
-            self._audio_buffer = []
-            # Keep _all_segments for any potential retry (cleared on worker exit)
+        if self._speaker_impl != "pyannote":
+            for seg in self._all_segments:
+                seg.speaker = None                 # nobody told them apart
+        self.segments_final.emit(self._segments_to_dicts())
+        self.finalization_done.emit()
+
+    def _transcribe_again(self, audio: np.ndarray) -> list:
+        from ...pipeline.types import AsrOptions
+        self.finalization_progress.emit("", 0.0)
+        try:
+            return self._pipeline.process_file(
+                audio, SAMPLE_RATE, AsrOptions(language=self._language),
+                on_progress=lambda p: self.finalization_progress.emit(p.stage, p.percent),
+            ).segments
+        except Exception:
+            logger.exception("The recording could not be written down again")
+            return []
+
+    def _recorded_audio(self) -> np.ndarray:
+        """The saved recording; it also holds what was too quiet for the live text."""
+        if self.recording_path:
+            try:
+                import soundfile as sf
+                audio, rate = sf.read(self.recording_path, dtype="float32")
+                if rate == SAMPLE_RATE and audio.ndim == 1 and len(audio):
+                    return audio
+            except Exception as e:
+                logger.warning("Could not read the recording back: %s", e)
+        return self._assemble_audio(self._audio_buffer)
 
     @staticmethod
     def _assemble_audio(chunks: list) -> np.ndarray:
@@ -978,7 +930,7 @@ class LivePage(BasePage):
         self._pause_btn.clicked.connect(self._on_pause)
         self._stop_btn = QPushButton("Stop && save")
         self._stop_btn.setObjectName("start_btn")
-        self._stop_btn.clicked.connect(self._on_stop)
+        self._stop_btn.clicked.connect(lambda: self._on_stop())
         for b in (self._start_btn, self._stop_btn, self._pause_btn):
             b.setCursor(Qt.PointingHandCursor)
             row.addWidget(b)
@@ -1139,6 +1091,7 @@ class LivePage(BasePage):
         # recording + M2 speaker attribution, runs after Stop & Save.
         self._transcribe_worker.finalization_started.connect(self._on_finalization_started)
         self._transcribe_worker.segments_final.connect(self._on_segments_final)
+        self._transcribe_worker.finalization_progress.connect(self._on_finalization_progress)
         self._transcribe_worker.finalization_done.connect(self._on_finalization_done)
         self._transcribe_worker.load_failed.connect(self._on_load_failed)
         # No deleteLater here: _on_stop still talks to the worker after it has
@@ -1201,7 +1154,7 @@ class LivePage(BasePage):
             self._status_label.setText("Paused. Nothing is recorded now.")
 
     @Slot()
-    def _on_stop(self):
+    def _on_stop(self, quick: bool = False):
         """Stop recording and save the transcript.
 
         CRITICAL FIX (race condition): the previous implementation used
@@ -1233,11 +1186,11 @@ class LivePage(BasePage):
             return
         self._stopping = True
         try:
-            self._stop_and_save()
+            self._stop_and_save(quick)
         finally:
             self._stopping = False
 
-    def _stop_and_save(self):
+    def _stop_and_save(self, quick: bool = False):
         from PySide6.QtWidgets import QApplication
 
         self._is_recording = False
@@ -1284,6 +1237,8 @@ class LivePage(BasePage):
         # If the deadline passes, the provisional segments (speaker=None) are
         # saved. The thread is left to finish: terminate() can freeze Python.
         if self._transcribe_worker:
+            self._transcribe_worker.recording_path = self._wav_output_path
+            self._transcribe_worker.quick = quick
             self._transcribe_worker.finalize()  # trigger Phase 2
             self._transcribe_worker.stop()      # signal main loop to exit
             # The rest of the queue and the diarization of a long recording
@@ -1467,6 +1422,16 @@ class LivePage(BasePage):
         self._status_label.setText("Working out who said what…")
         self._finalization_complete = False
 
+    @Slot(str, float)
+    def _on_finalization_progress(self, stage: str, percent: float) -> None:
+        if stage == "Speaker Diarization":
+            text = "Almost ready: working out who said what…"
+        elif stage == "Speech Recognition":
+            text = f"Writing down the whole recording once more, precisely: {percent:.0f}%"
+        else:
+            text = "Writing down the whole recording once more, precisely…"
+        self._status_label.setText(text)
+
     @Slot(list)
     def _on_segments_final(self, final_segments: list) -> None:
         """Phase 2 complete — replace provisional segments with final ones.
@@ -1553,4 +1518,4 @@ class LivePage(BasePage):
     def shutdown(self) -> None:
         """Finish and save a running recording before the application exits."""
         if self._is_recording:
-            self._on_stop()
+            self._on_stop(quick=True)
