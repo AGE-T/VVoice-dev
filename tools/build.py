@@ -143,7 +143,8 @@ def build() -> None:
             to = APP / "vibevoice-models" / file.relative_to(models)
             to.parent.mkdir(parents=True, exist_ok=True)
             os.link(file, to)
-    shutil.copy2(ROOT / "THIRD_PARTY_LICENSES.md", APP)
+    for text in ("LICENSE", "THIRD_PARTY_LICENSES.md"):
+        shutil.copy2(ROOT / text, APP)
     shutil.copytree(ROOT / "licenses", APP / "licenses")
     compile_launcher(APP / "VibeVoice Studio.exe")
     subprocess.run([sys._base_executable, "-I", "-S", HERE / "check_app.py", APP], check=True)

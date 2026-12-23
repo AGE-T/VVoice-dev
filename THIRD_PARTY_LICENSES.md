@@ -1,5 +1,8 @@
 # Components made by others
 
+The code of VibeVoice Studio itself is under the MIT License (`LICENSE`). The
+following parts are the work of others and keep their own licences.
+
 The LGPL, GPL and font licence texts are in `licenses`, those of the packages in
 `runtime\packages` (`*.dist-info`, `onnxruntime`), that of Python is
 `runtime\PYTHON_LICENSE.txt`.

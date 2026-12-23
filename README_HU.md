@@ -88,7 +88,22 @@ venv\Scripts\python tools\build.py --setup
 Az utolsó parancs elkészíti az exét és a telepítőt, és közben minden lépést
 kipróbál. Visual Studio 2022 (C++) és Inno Setup kell hozzá.
 
-Mások munkái a programban: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+## Licenc
+
+A VibeVoice Studio kódja [MIT-licenc](LICENSE) alatt áll: bárki használhatja,
+módosíthatja és továbbadhatja, üzletileg is, ha a szerzői jogi sor vele marad.
+
+A beszédmodellek és a programkönyvtárak mások munkái, és a saját licencük
+érvényes rájuk:
+
+| Modell | Készítő | Licenc |
+|---|---|---|
+| Canary 1B v2 | NVIDIA | CC BY 4.0 |
+| WeSpeaker ResNet34-LM | WeSpeaker | CC BY 4.0 |
+| segmentation-3.0 | pyannote | MIT |
+| Silero VAD | Silero Team | MIT |
+
+Linkek, módosítások és a többi összetevő: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ---
 

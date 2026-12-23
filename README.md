@@ -103,7 +103,22 @@ The last one builds `build\VibeVoice Studio\VibeVoice Studio.exe`, tries every
 step with it, and makes the installer. It needs Visual Studio 2022 (C++) and Inno
 Setup.
 
-Components made by others: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+## License
+
+The code of VibeVoice Studio is under the [MIT License](LICENSE): anyone may use,
+change and share it, also commercially, if the copyright notice stays with it.
+
+The speech models and libraries are the work of others and keep their own
+licences:
+
+| Model | By | Licence |
+|---|---|---|
+| Canary 1B v2 | NVIDIA | CC BY 4.0 |
+| WeSpeaker ResNet34-LM | WeSpeaker | CC BY 4.0 |
+| segmentation-3.0 | pyannote | MIT |
+| Silero VAD | Silero Team | MIT |
+
+Links, changes and all the other components: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ---
 
