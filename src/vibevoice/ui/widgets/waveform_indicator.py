@@ -25,7 +25,7 @@ class WaveformIndicator(QWidget):
     BAR_DELAYS = [0.0, 0.18, 0.36, 0.54, 0.72, 0.9, 1.08, 1.26, 1.44]
     BAR_PERIODS = [1.1, 1.45, 1.8, 1.1, 1.45, 1.8, 1.1, 1.45, 1.8]
 
-    def __init__(self, color: str = "#10b981", parent=None):
+    def __init__(self, color: str = "#d0bcff", parent=None):
         super().__init__(parent)
         self._color = QColor(color)
         self._t = 0.0

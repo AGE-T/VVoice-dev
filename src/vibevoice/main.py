@@ -5,8 +5,8 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QDir
-from PySide6.QtGui import QColor, QFont, QIcon, QPalette
+from PySide6.QtCore import QByteArray, QDir
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPalette
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from vibevoice import __version__
@@ -29,27 +29,25 @@ def report_crash(kind, error, trace) -> None:
 
 
 def load_stylesheet(app: QApplication) -> None:
-    # Use the QFont(family, pointSize) constructor directly — the default
-    # QFont() constructor leaves pointSize at -1 ("unset"), which spams
-    # "QFont::setPointSize: Point size <= 0 (-1)" on startup when Qt tries
-    # to resolve it. Setting family+size in one shot avoids the -1 state.
-    font = QFont("Segoe UI", 10)
-    app.setFont(font)
+    ui = Path(__file__).parent / "ui"
+    for file in (ui / "fonts").glob("*.ttf"):
+        # From memory: Qt does not have to open a path that has "ű" in it.
+        QFontDatabase.addApplicationFontFromData(QByteArray(file.read_bytes()))
+    app.setFont(QFont("Inter", 10))
 
     palette = QPalette()
-    palette.setColor(QPalette.Window, QColor("#0d1117"))
-    palette.setColor(QPalette.WindowText, QColor("#e5e7eb"))
-    palette.setColor(QPalette.Base, QColor("#0d1117"))
-    palette.setColor(QPalette.AlternateBase, QColor("#161b22"))
-    palette.setColor(QPalette.Text, QColor("#e5e7eb"))
-    palette.setColor(QPalette.Button, QColor("#21262d"))
-    palette.setColor(QPalette.ButtonText, QColor("#e5e7eb"))
-    palette.setColor(QPalette.Highlight, QColor("#10b981"))
-    palette.setColor(QPalette.HighlightedText, QColor("#0d1117"))
+    palette.setColor(QPalette.Window, QColor("#1A1A1A"))
+    palette.setColor(QPalette.WindowText, QColor("#F5F5F5"))
+    palette.setColor(QPalette.Base, QColor("#0F0F0F"))
+    palette.setColor(QPalette.AlternateBase, QColor("#242424"))
+    palette.setColor(QPalette.Text, QColor("#F5F5F5"))
+    palette.setColor(QPalette.Button, QColor("#2E2E2E"))
+    palette.setColor(QPalette.ButtonText, QColor("#F5F5F5"))
+    palette.setColor(QPalette.Highlight, QColor("#6d3bd7"))
+    palette.setColor(QPalette.HighlightedText, QColor("#FFFFFF"))
     app.setPalette(palette)
 
     # A name for the folder: Qt cannot read a style that has "ű" in a path.
-    ui = Path(__file__).parent / "ui"
     QDir.addSearchPath("icons", str(ui / "icons"))
     app.setStyleSheet((ui / "dark_theme.qss").read_text(encoding="utf-8"))
 

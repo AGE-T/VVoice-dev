@@ -33,7 +33,7 @@ class WaveformMarker:
     start_time: float
     end_time: float
     marker_type: str
-    color: str = "#10b981"
+    color: str = "#d0bcff"
     label: str = ""
     data: dict = field(default_factory=dict)  # type-specific payload
 
@@ -141,7 +141,7 @@ class WaveformModel:
                 start_time=m["start_time"],
                 end_time=m["end_time"],
                 marker_type=m["marker_type"],
-                color=m.get("color", "#10b981"),
+                color=m.get("color", "#d0bcff"),
                 label=m.get("label", ""),
                 data=m.get("data", {}),
             )

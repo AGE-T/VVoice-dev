@@ -392,9 +392,6 @@ class _DropZone(QFrame):
     def __init__(self):
         super().__init__()
         self.setObjectName("dropZone")
-        self.setStyleSheet(
-            "QFrame#dropZone { border: 2px dashed #30363d; border-radius: 10px; }"
-            "QFrame#dropZone:hover { border-color: #10b981; }")
         row = QHBoxLayout(self)
         row.setContentsMargins(20, 14, 20, 14)
         text = QLabel("Drop recordings, videos or folders here, or")

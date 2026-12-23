@@ -1,6 +1,6 @@
 # Components made by others
 
-The LGPL and GPL texts are in `licenses`, those of the packages in
+The LGPL, GPL and font licence texts are in `licenses`, those of the packages in
 `runtime\packages` (`*.dist-info`, `onnxruntime`), that of Python is
 `runtime\PYTHON_LICENSE.txt`.
 
@@ -34,6 +34,7 @@ rounded to half precision. Nothing else was changed in them.
 | [cffi](https://cffi.readthedocs.io) | MIT |
 | [python-docx](https://python-docx.readthedocs.io), [lxml](https://lxml.de) | MIT; BSD 3-Clause |
 | [Lucide icons](https://lucide.dev) | ISC |
+| [Inter](https://rsms.me/inter), [Libre Franklin](https://github.com/googlefonts/Libre-Franklin) fonts | SIL Open Font License 1.1 |
 
 The LGPL libraries are separate DLL files and can be replaced with your own builds.
 

@@ -2,12 +2,14 @@
 VibeVoice Studio — Navigation Sidebar
 
 Refined sidebar with Lucide SVG icons (monochrome outline style).
-Icons change color based on state: active (emerald), inactive (gray), hover (white).
+Icons change color based on state: active (lavender) or not.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QPushButton, QLabel, QButtonGroup, QFrame,
     QScrollArea, QSizePolicy, QHBoxLayout,
@@ -23,7 +25,7 @@ PAGES = [
     ("settings", "Settings", "settings", ""),
 ]
 
-ICON_SIZE = 18
+ICON_SIZE = 22
 
 
 class NavButton(QPushButton):
@@ -38,7 +40,6 @@ class NavButton(QPushButton):
         # Also when the button group switches the previous page's button off.
         self.toggled.connect(self._show_state)
         self.setToolTip(tooltip)
-        self.setMinimumHeight(40)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setCursor(Qt.PointingHandCursor)
         self.setText("")  # Don't use QPushButton's built-in text
@@ -46,13 +47,12 @@ class NavButton(QPushButton):
         # Layout: icon + text horizontally
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 0, 14, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(12)
 
         # Icon label — fixed size, centered
         self._icon_label = QLabel()
         self._icon_label.setFixedSize(ICON_SIZE, ICON_SIZE)
         self._icon_label.setAlignment(Qt.AlignCenter)
-        self._update_icon(False)
         layout.addWidget(self._icon_label, 0, Qt.AlignVCenter | Qt.AlignLeft)
 
         # Text label
@@ -61,6 +61,7 @@ class NavButton(QPushButton):
         self._text_label.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         layout.addWidget(self._text_label, 1, Qt.AlignVCenter)
         layout.addStretch()
+        self._show_state(False)
 
     def _update_icon(self, active: bool):
         """Update the icon color based on active state."""
@@ -75,41 +76,44 @@ class NavButton(QPushButton):
         self._update_icon(checked)
         # Update text color via stylesheet
         if checked:
-            self._text_label.setStyleSheet(f"color: {COLOR_ACTIVE}; font-weight: 600; background: transparent;")
+            self._text_label.setStyleSheet(f"color: {COLOR_ACTIVE}; font-weight: 600; font-size: 15px;")
         else:
-            self._text_label.setStyleSheet(f"color: {COLOR_INACTIVE}; font-weight: 500; background: transparent;")
+            self._text_label.setStyleSheet(f"color: {COLOR_INACTIVE}; font-weight: 400; font-size: 15px;")
 
     @property
     def key(self) -> str:
         return self._key
 
 
-class Sidebar(QWidget):
+class Sidebar(QFrame):
     page_requested = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("sidebar")
-        self.setFixedWidth(180)
+        self.setObjectName("panel")
+        self.setFixedWidth(200)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # --- Logo ---
-        logo_frame = QFrame()
-        logo_frame.setObjectName("sidebarLogo")
-        logo_frame.setFixedHeight(64)
-        logo_layout = QVBoxLayout(logo_frame)
-        logo_layout.setContentsMargins(20, 12, 20, 12)
-        logo_layout.setSpacing(0)
+        # --- Name ---
+        head = QHBoxLayout()
+        head.setContentsMargins(18, 20, 18, 10)
+        head.setSpacing(12)
+        logo = QLabel()
+        logo.setPixmap(QIcon(str(Path(__file__).parents[1] / "app.ico")).pixmap(36, 36))
+        head.addWidget(logo)
+        names = QVBoxLayout()
+        names.setSpacing(0)
         title = QLabel("VibeVoice")
         title.setObjectName("sidebarTitle")
-        subtitle = QLabel("Speech Studio")
-        subtitle.setObjectName("sidebarSubtitle")
-        logo_layout.addWidget(title)
-        logo_layout.addWidget(subtitle)
-        layout.addWidget(logo_frame)
+        subtitle = QLabel("Studio")
+        subtitle.setObjectName("caption")
+        names.addWidget(title)
+        names.addWidget(subtitle)
+        head.addLayout(names, 1)
+        layout.addLayout(head)
 
         # --- Nav buttons ---
         self._buttons: dict[str, NavButton] = {}
@@ -123,8 +127,8 @@ class Sidebar(QWidget):
 
         container = QWidget()
         nav_layout = QVBoxLayout(container)
-        nav_layout.setContentsMargins(10, 12, 10, 12)
-        nav_layout.setSpacing(2)
+        nav_layout.setContentsMargins(12, 12, 12, 12)
+        nav_layout.setSpacing(6)
 
         for key, label, icon_name, tooltip in PAGES:
             btn = NavButton(key, label, icon_name, tooltip)

@@ -16,7 +16,7 @@ from ... import __version__
 from ...native import runtime
 from .base_page import BasePage
 
-GREEN, AMBER = "#10b981", "#fbbf24"
+GREEN, AMBER = "#10B981", "#F59E0B"
 
 
 def check_files() -> tuple[bool, str]:

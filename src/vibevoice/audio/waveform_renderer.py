@@ -5,7 +5,7 @@ Rendering strategy:
 - Viewport-based: only render the visible time range
 - Peak-to-pixel mapping: for long recordings, aggregate peaks per pixel column
   (take the max); for zoomed views, one peak per pixel column
-- Color: configurable (default emerald), with optional center line
+- Color: configurable (default lavender), with optional center line
 
 Performance: O(canvas_width), not O(recording_duration). A 2-hour recording
 renders as fast as a 2-minute recording.
@@ -24,7 +24,7 @@ class WaveformRenderer:
     painter. This makes it safe to reuse across multiple widgets.
     """
     
-    def __init__(self, color: str = "#10b981", center_line: bool = True):
+    def __init__(self, color: str = "#d0bcff", center_line: bool = True):
         self._color = color
         self._center_line = center_line
     
@@ -57,7 +57,7 @@ class WaveformRenderer:
         if peaks.size == 0:
             # No audio yet — draw a flat center line
             if self._center_line:
-                pen = QPen(QColor("#30363d"), 1)
+                pen = QPen(QColor("#333333"), 1)
                 painter.setPen(pen)
                 mid_y = height / 2
                 painter.drawLine(0, int(mid_y), width, int(mid_y))
@@ -73,7 +73,7 @@ class WaveformRenderer:
         if max_peak < 0.001:
             # All silence in this viewport — draw a flat line
             if self._center_line:
-                pen = QPen(QColor("#30363d"), 1)
+                pen = QPen(QColor("#333333"), 1)
                 painter.setPen(pen)
                 mid_y = height / 2
                 painter.drawLine(0, int(mid_y), width, int(mid_y))
@@ -117,7 +117,7 @@ class WaveformRenderer:
         
         # Draw center line
         if self._center_line:
-            pen = QPen(QColor("#30363d"), 1)
+            pen = QPen(QColor("#333333"), 1)
             painter.setPen(pen)
             painter.drawLine(0, int(mid_y), width, int(mid_y))
     

@@ -307,7 +307,7 @@ def test_only_the_open_page_is_highlighted(window):
 def test_the_style_works_in_a_folder_with_accents(qapp, tmp_path, monkeypatch):
     import shutil
     from pathlib import Path
-    from PySide6.QtGui import QImage
+    from PySide6.QtGui import QFontInfo, QImage
     from PySide6.QtWidgets import QLabel
     from vibevoice import main
     folder = tmp_path / "Tamás űrlap"
@@ -317,9 +317,11 @@ def test_the_style_works_in_a_folder_with_accents(qapp, tmp_path, monkeypatch):
     try:
         main.load_stylesheet(qapp)
         label = QLabel("x")
-        label.setObjectName("cardValue")
+        label.setObjectName("pageTitle")
         label.ensurePolished()
-        assert label.font().pixelSize() == 14
+        assert label.font().pixelSize() == 26
+        assert QFontInfo(label.font()).family() == "Libre Franklin"
+        assert not QImage("icons:check.svg").isNull()
         assert not QImage("icons:arrow-down.svg").isNull()
     finally:
         qapp.setStyleSheet("")

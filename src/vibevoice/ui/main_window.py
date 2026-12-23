@@ -6,10 +6,11 @@ and a QStackedWidget for page switching.
 """
 from __future__ import annotations
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QHBoxLayout, QStackedWidget, QStatusBar, QMessageBox,
+    QFrame, QMainWindow, QHBoxLayout, QStackedWidget, QStatusBar, QMessageBox, QVBoxLayout,
 )
 
 from .app_context import app_context
+from .widgets.backdrop import Backdrop
 from .widgets.sidebar import Sidebar
 from .pages.transcription_page import TranscriptionPage
 from .pages.live_page import LivePage
@@ -22,26 +23,25 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("VibeVoice Studio")
-        self.setMinimumSize(980, 660)
+        self.setMinimumSize(980, 700)
         self.resize(1240, 820)
 
-        central = QWidget()
+        central = Backdrop()
         self.setCentralWidget(central)
         layout = QHBoxLayout(central)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(12)
 
         self.sidebar = Sidebar()
         self.sidebar.page_requested.connect(self._navigate)
         layout.addWidget(self.sidebar)
 
-        sep = QWidget()
-        sep.setFixedWidth(1)
-        sep.setStyleSheet("background-color: #30363d;")
-        layout.addWidget(sep)
-
+        panel = QFrame()
+        panel.setObjectName("panel")
+        QVBoxLayout(panel).setContentsMargins(0, 0, 0, 0)
         self.stack = QStackedWidget()
-        layout.addWidget(self.stack, 1)
+        panel.layout().addWidget(self.stack)
+        layout.addWidget(panel, 1)
 
         self._pages = {
             "transcription": TranscriptionPage(app_context),

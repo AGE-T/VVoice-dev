@@ -70,7 +70,7 @@ class HistoryPage(BasePage):
 
         self._empty = QLabel()
         self._empty.setAlignment(Qt.AlignCenter)
-        self._empty.setStyleSheet("color: #8b949e;")
+        self._empty.setStyleSheet("color: #A0A0A0;")
         self.content_layout.addWidget(self._empty, 1)
         self.refresh()
 

@@ -1,4 +1,4 @@
-"""Draws src/vibevoice/ui/app.ico: a microphone on the green of the application."""
+"""Draws src/vibevoice/ui/app.ico: a microphone on the violet of the application."""
 import struct
 from pathlib import Path
 
@@ -16,8 +16,8 @@ def png(size: int) -> bytes:
     p = QPainter(image)
     p.setRenderHint(QPainter.Antialiasing)
     shade = QLinearGradient(0, 0, 0, size)
-    shade.setColorAt(0, QColor("#12c48a"))
-    shade.setColorAt(1, QColor("#0a8f66"))
+    shade.setColorAt(0, QColor("#8B5CF6"))
+    shade.setColorAt(1, QColor("#5B2FB8"))
     p.setBrush(shade)
     p.setPen(Qt.NoPen)
     p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.22, size * 0.22)

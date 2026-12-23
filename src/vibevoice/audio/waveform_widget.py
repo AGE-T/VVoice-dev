@@ -35,7 +35,7 @@ class WaveformWidget(QWidget):
     clicked = Signal(float)  # time in seconds
     playback_finished = Signal()
     
-    def __init__(self, parent=None, color: str = "#10b981"):
+    def __init__(self, parent=None, color: str = "#d0bcff"):
         super().__init__(parent)
         self._model: Optional[WaveformModel] = None
         self._renderer = WaveformRenderer(color=color)
@@ -58,7 +58,7 @@ class WaveformWidget(QWidget):
         self.setMinimumHeight(self._min_height)
         
         # Dark background
-        self.setStyleSheet("background-color: #0d1117; border: 1px solid #21262d; border-radius: 6px;")
+        self.setStyleSheet("background-color: #0F0F0F; border: 1px solid #333333; border-radius: 10px;")
     
     def set_model(self, model: WaveformModel) -> None:
         """Set the waveform model to display."""
@@ -256,7 +256,7 @@ class WaveformWidget(QWidget):
         
         # Draw time labels (top-left)
         if self._model.duration > 0:
-            painter.setPen(QPen(QColor("#8b949e"), 1))
+            painter.setPen(QPen(QColor("#A0A0A0"), 1))
             font = painter.font()
             font.setPointSize(8)
             painter.setFont(font)
@@ -272,7 +272,7 @@ class WaveformWidget(QWidget):
         
         # Draw "no audio for playback" hint if playback isn't available
         if not self.can_play() and self._model.is_final and self._model.duration > 0:
-            painter.setPen(QPen(QColor("#6b7280"), 1))
+            painter.setPen(QPen(QColor("#A0A0A0"), 1))
             font = painter.font()
             font.setPointSize(8)
             painter.setFont(font)

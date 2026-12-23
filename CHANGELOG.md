@@ -20,6 +20,10 @@
 - The computer check shows what matters: model files, graphics card, a trial
   run, microphone, videos, folder of the transcripts.
 
+### New look
+- The colours, fonts and buttons of GUINEO: dark panels over a coloured
+  background, lavender for what is chosen, orange for the main button.
+
 ### New speech engine
 - NVIDIA Canary 1B v2 is the only speech engine. It made the fewest errors on
   live Hungarian speech (`docs/AUDIT_2026-12.md`). 25 European languages, word

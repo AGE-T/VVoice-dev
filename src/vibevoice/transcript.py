@@ -30,7 +30,7 @@ LANGUAGE_NAMES = {
     "sl": "Slovenian", "es": "Spanish", "sv": "Swedish", "uk": "Ukrainian",
 }
 
-COLORS = ["#10b981", "#f59e0b", "#ec4899", "#06b6d4", "#a78bfa", "#84cc16"]
+COLORS = ["#A78BFA", "#FB923C", "#34D399", "#60A5FA", "#F472B6", "#FBBF24"]
 
 _PARAGRAPH = 600  # characters; a longer turn is split at the end of a sentence
 
@@ -87,7 +87,7 @@ def to_html(segments: list) -> str:
         color[name] = COLORS[len(color) % len(COLORS)]
     out = []
     for p in paragraphs(segments):
-        head = f'<span style="color:#6b7280">{clock(p["start"])}</span>'
+        head = f'<span style="color:#A0A0A0">{clock(p["start"])}</span>'
         if p["speaker"] and p["new_speaker"]:
             head = (f'<span style="color:{color[p["speaker"]]}; font-weight:600">'
                     f'{html.escape(p["speaker"])}</span>&nbsp; {head}')

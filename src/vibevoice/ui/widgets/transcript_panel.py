@@ -148,8 +148,8 @@ class TranscriptPanel(QWidget):
         column = QVBoxLayout(host)
         column.setContentsMargins(0, 0, 8, 0)
         column.setSpacing(6)
-        title = QLabel("Speakers")
-        title.setStyleSheet("font-weight: 600;")
+        title = QLabel("SPEAKERS")
+        title.setObjectName("sectionLabel")
         column.addWidget(title)
         hint = QLabel("Type a name to replace the label everywhere. "
                       "Give two of them the same name to join them.")

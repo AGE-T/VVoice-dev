@@ -79,7 +79,7 @@ class SettingsPage(BasePage):
         return label
 
     def _build_model(self) -> None:
-        g = self._group("Speech model")
+        g = self._group("SPEECH MODEL")
         self._model_status = self._label()
         self._free_btn = self._button("Free graphics memory", self._free_memory)
         self._free_btn.setToolTip("Unloads the models, for example before a game. "
@@ -87,7 +87,7 @@ class SettingsPage(BasePage):
         self._row(g, self._model_status, self._free_btn)
 
     def _build_live(self) -> None:
-        g = self._group("Live recordings")
+        g = self._group("LIVE RECORDINGS")
         self._keep_audio = QCheckBox("Keep the sound, not only the text")
         self._keep_audio.toggled.connect(self._set_keep_audio)
         g.addWidget(self._keep_audio)
@@ -96,7 +96,7 @@ class SettingsPage(BasePage):
         self._row(g, self._audio_folder, self._audio_folder_btn)
 
     def _build_help(self) -> None:
-        g = self._group("Help")
+        g = self._group("HELP")
         self._row(g, self._label("Something does not work?"),
                   self._button("Check the computer", lambda: self.ctx.navigate("diagnostics")))
         self._row(g, self._label("Components made by others"),

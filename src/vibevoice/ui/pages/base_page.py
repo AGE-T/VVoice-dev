@@ -15,8 +15,8 @@ class BasePage(QWidget):
         self._subtitle = subtitle
 
         self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(24, 24, 24, 24)
-        self._layout.setSpacing(16)
+        self._layout.setContentsMargins(24, 20, 24, 20)
+        self._layout.setSpacing(14)
 
         # --- Page header ---
         if title:
@@ -36,7 +36,7 @@ class BasePage(QWidget):
 
         # --- Content area ---
         self._content_layout = QVBoxLayout()
-        self._content_layout.setSpacing(16)
+        self._content_layout.setSpacing(14)
         self._layout.addLayout(self._content_layout, 1)
 
     @property

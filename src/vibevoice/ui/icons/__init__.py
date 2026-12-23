@@ -14,9 +14,9 @@ import xml.etree.ElementTree as ET
 
 
 # Color constants
-COLOR_ACTIVE = "#10b981"    # Emerald — active/selected
-COLOR_INACTIVE = "#8b949e"  # Muted gray — default
-COLOR_HOVER = "#e5e7eb"     # White — hover
+COLOR_ACTIVE = "#d0bcff"    # Lavender — active/selected
+COLOR_INACTIVE = "#cbc3d7"  # Muted gray — default
+COLOR_HOVER = "#F5F5F5"     # White — hover
 COLOR_RECORDING = "#ef4444" # Red — live recording
 
 # Icon directory
@@ -89,7 +89,7 @@ def get_icon(name: str, color: str = COLOR_INACTIVE, size: int = 20) -> QIcon:
 
 
 def get_active_icon(name: str, size: int = 20) -> QIcon:
-    """Get the active (emerald) version of an icon."""
+    """Get the active (lavender) version of an icon."""
     return get_icon(name, COLOR_ACTIVE, size)
 
 
