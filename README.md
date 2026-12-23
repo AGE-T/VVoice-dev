@@ -36,19 +36,24 @@ and [segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0), then
 paste the token in Settings and press **Test Token**. Without it the app still
 transcribes, says so, and puts everything under one speaker.
 
-## Speech models
+## Speech model
 
-| Engine | Model | Good for | Licence |
-|---|---|---|---|
-| Faster-Whisper | Whisper Large V3 Turbo | Speed, everyday use | MIT |
-| CrisperWhisper | CrisperWhisper 2.0 | Verbatim text with fillers and repetitions | Non-commercial research only, output included |
+Recognition is done by NVIDIA's [Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2)
+(3.9 GB, CC BY 4.0, commercial use allowed). Of the models measured here it made
+the fewest errors on live Hungarian speech.
+
+It knows 25 European languages: Bulgarian, Croatian, Czech, Danish, Dutch,
+English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian,
+Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian,
+Spanish, Swedish and Ukrainian. It assumes one language per recording, and can
+translate to English.
 
 ## How it works
 
 `Audio -> Silero VAD -> speech recognition -> Pyannote speakers -> export`
 
 - `src/vibevoice/pipeline` - the stages and their order
-- `src/vibevoice/asr/engines` - one folder per recognition engine
+- `src/vibevoice/asr/engines/canary` - the speech engine
 - `src/vibevoice/ui` - PySide6 interface
 - `src/vibevoice/store` - settings and history (`%APPDATA%\VibeVoiceStudio`)
 

@@ -1,38 +1,4 @@
-"""
-VibeVoice Studio — Downloads Page (Pipeline Components)
-
-List every component the pipeline needs (VAD, ASR, Alignment, Speaker,
-Export) with its cache status, kick off downloads on a background thread
-(so the UI never freezes), show cache size, and emit log lines to an
-embedded log view.
-
-Layout
-------
-1. Page header — "Downloads" / "Manage model downloads and pipeline caches"
-2. Cache Info card — total cache size, cache location, "Clear Cache" +
-   "Recalculate" buttons.
-3. Pipeline Components section — vertical list of component rows:
-        [stage icon] [name + size + status badge]
-        [progress bar if downloading]
-        [action button]
-   Each row covers one pipeline component (since V2.3 — primary + alt ASR):
-        - Whisper Large V3 Turbo (~1.5 GB)        ASR engine (CTranslate2, primary)
-        - CrisperWhisper 2.0 Large (~2 GB)        ASR engine alt (verbatim/intended)
-        - Silero VAD (~10 MB)                      VAD engine (from torch.hub)
-        - Pyannote 3.1 (~30 MB + segmentation)     speaker diarization (needs HF token)
-4. Download Log — timestamped monospace log of download events.
-
-Status icons:
-    OK cached & ready
-    download in progress (also shows live %)
-    auto-loaded (no manual download needed — Silero VAD, export)
-    requires HF token
-    not downloaded yet
-
-V2.3 (CrisperWhisper-Engine): the CrisperWhisper component downloads via the
-standard HuggingFace path (no special CT2 cache or engine-loader hook).
-The user installs the `crisperwhisper` PyPI package separately — the model
-weights download is independent of the runtime package install.
+"""Downloads page: the models that the pipeline needs, and their folder.
 """
 from __future__ import annotations
 
@@ -55,63 +21,6 @@ from ...downloaders.huggingface_downloader import (
 )
 
 
-def _is_ct2_cached() -> bool:
-    """Check if the faster-whisper CT2 model is cached.
-
-    faster-whisper downloads to a SEPARATE cache dir (models_ct2) via
-    CTranslate2's own downloader — NOT the HF cache (models) that
-    ``is_model_cached()`` checks. This function checks the CT2 dir.
-    """
-    import os
-    from pathlib import Path
-    cache_dir = (
-        Path(os.environ.get("APPDATA", str(Path.home())))
-        / "VibeVoiceStudio"
-        / "models_ct2"
-    )
-    if not cache_dir.exists():
-        return False
-    # The CT2 cache contains model files (model.bin, config.json, etc.)
-    # Check if any subdirectory has a model.bin (the main weights file)
-    for root, _dirs, files in os.walk(cache_dir):
-        if "model.bin" in files or "model.safetensors" in files:
-            return True
-    return False
-
-
-def _is_crisperwhisper_cached() -> bool:
-    """Check if the CrisperWhisper model is cached.
-
-    CrisperWhisper caches to ``~/.cache/crisperwhisper/`` (CT2 conversions)
-    AND the standard HF cache (transformers backend downloads). We check
-    both, because either one is enough to use the model — the standard
-    ``is_model_cached()`` helper only checks the HF cache, which can cause
-    the Downloads page to show "Not downloaded" even when CrisperWhisper
-    is fully cached via its own conversion cache.
-    """
-    import os
-    from pathlib import Path
-
-    # 1. Check the CrisperWhisper-specific cache (~/.cache/crisperwhisper/)
-    #    This is where ct2-converted models are stored.
-    cw_cache = Path.home() / ".cache" / "crisperwhisper"
-    if cw_cache.exists():
-        for root, _dirs, files in os.walk(cw_cache):
-            if "model.bin" in files or "model.safetensors" in files:
-                return True
-
-    # 2. Check the standard HF cache (transformers backend downloads).
-    #    The standard is_model_cached() helper handles this.
-    try:
-        from ...downloaders.huggingface_downloader import is_model_cached
-        if is_model_cached("nyralabs/CrisperWhisper2.0_large"):
-            return True
-    except Exception:
-        pass
-
-    return False
-
-
 # ---------------------------------------------------------------------------
 # Color palette (mirrors the rest of the app)
 # ---------------------------------------------------------------------------
@@ -126,47 +35,20 @@ _MUTED = "#8b949e"
 # Pipeline components metadata
 # ---------------------------------------------------------------------------
 # Each entry describes one pipeline component the user may need to download.
-# V2.1 architecture: Silero VAD → faster-whisper CT2 → Pyannote 3.1
-# (wav2vec2 alignment was removed in M3 — faster-whisper provides word
-# timestamps natively. MOSS was removed in V2.1.)
 #
 # `repo_id`     : HuggingFace repo (when downloadable through our worker).
 # `torch_hub`   : True if the model is loaded via torch.hub (no manual DL).
 # `needs_token` : True if a HuggingFace token is required.
 # `builtin`     : True if the component is built into the app (no download).
-# `ct2_cache`   : True if the model uses the CTranslate2 cache dir (models_ct2)
-#                 instead of the HF cache (models). The download button calls
-#                 the engine's load() which triggers the CT2 download.
-# `load_via_engine`: True if the download is triggered by loading the pipeline
-#                 engine (not by a direct HF download). Used for faster-whisper
-#                 which uses CTranslate2's own downloader.
 _PIPELINE_COMPONENTS = [
     {
-        "key": "whisper",
+        "key": "canary",
         "stage": "ASR",
         "icon": "🎙️",
-        "name": "Faster-Whisper Large V3 Turbo (CT2)",
-        "size_label": "~1.5 GB",
-        "engine_label": "ASR engine (CTranslate2 INT8, primary)",
-        "repo_id": "deepdml/faster-whisper-large-v3-turbo-ct2",
-        "torch_hub": False,
-        "needs_token": False,
-        "builtin": False,
-        "ct2_cache": True,
-        "load_via_engine": True,
-    },
-    # V2.3 (CrisperWhisper-Engine): alternative ASR engine. Downloads via the
-    # standard HuggingFace path (no CT2 cache / engine-loader hook needed).
-    # The user must also `pip install crisperwhisper[transformers]` to actually
-    # use it — that's surfaced by the Diagnostics page's CrisperWhisper check.
-    {
-        "key": "crisper_whisper",
-        "stage": "ASR (alt)",
-        "icon": "✨",
-        "name": "CrisperWhisper 2.0 Large",
-        "size_label": "~2 GB",
-        "engine_label": "Alternative ASR engine (verbatim/intended modes)",
-        "repo_id": "nyralabs/CrisperWhisper2.0_large",
+        "name": "Canary 1B v2",
+        "size_label": "~3.9 GB",
+        "engine_label": "Speech recognition, 25 languages",
+        "repo_id": "nvidia/canary-1b-v2",
         "torch_hub": False,
         "needs_token": False,
         "builtin": False,
@@ -259,32 +141,6 @@ class _DownloadWorker(QObject):
             self.finished.emit(self._repo_id, False, str(e))
         finally:
             loop.close()
-
-
-class _CT2DownloadWorker(QObject):
-    """Downloads the faster-whisper CT2 model by loading the engine.
-
-    CTranslate2 uses its own downloader (not huggingface_hub), so the standard
-    _DownloadWorker doesn't work for the CT2 model. This worker calls
-    FasterWhisperAsrEngine.load() which triggers the CT2 download.
-    """
-    finished = Signal(str, bool, str)       # repo_id, success, message
-    log = Signal(str)
-
-    def __init__(self, repo_id: str):
-        super().__init__()
-        self._repo_id = repo_id
-
-    def run(self) -> None:
-        from ...asr.engines.faster_whisper.engine import FasterWhisperAsrEngine
-        try:
-            self.log.emit("Loading CT2 model (downloads if not cached)…")
-            engine = FasterWhisperAsrEngine()
-            engine.initialize()
-            engine.load()
-            self.finished.emit(self._repo_id, True, "Download complete")
-        except Exception as e:
-            self.finished.emit(self._repo_id, False, str(e))
 
 
 # ---------------------------------------------------------------------------
@@ -542,51 +398,6 @@ class DownloadsPage(BasePage):
             action_btn.setText("Downloading...")
             return
 
-        # --- CT2 cache check (faster-whisper uses a separate cache dir) ---
-        if comp.get("ct2_cache") or comp.get("load_via_engine"):
-            if _is_ct2_cached():
-                self._set_badge(status_badge, "Downloaded (CT2)", "badge")
-                action_btn.setEnabled(True)
-                action_btn.setText("Re-download")
-                return
-            # Not cached — show "Download" button that loads via the engine
-            self._set_badge(status_badge, "Not downloaded", "badgeWarn")
-            action_btn.setEnabled(True)
-            action_btn.setText("Download")
-            return
-
-        # --- CrisperWhisper: package check FIRST, then cache check ---
-        # CrisperWhisper needs BOTH the Python package (pip install) AND the
-        # model download. If the package isn't installed, show "Install Package"
-        # instead of "Download" — downloading the model without the package is
-        # useless (the engine can't load).
-        if comp.get("key") == "crisper_whisper":
-            # Check if the crisperwhisper Python package is installed
-            pkg_installed = False
-            try:
-                import crisperwhisper  # noqa: F401
-                pkg_installed = True
-            except ImportError:
-                pass
-
-            if not pkg_installed:
-                self._set_badge(status_badge, "Package not installed", "badgeWarn")
-                action_btn.setEnabled(True)
-                action_btn.setText("Install Package")
-                return
-
-            # Package is installed — now check if the model is cached
-            if _is_crisperwhisper_cached():
-                self._set_badge(status_badge, "Ready", "badge")
-                action_btn.setEnabled(True)
-                action_btn.setText("Re-download")
-                return
-            # Package installed but model not cached — download the model
-            self._set_badge(status_badge, "Package installed — download model", "badgeWarn")
-            action_btn.setEnabled(True)
-            action_btn.setText("Download Model")
-            return
-
         # --- HF cache check ---
         if not repo_id:
             self._set_badge(status_badge, "Unknown", "badgeMuted")
@@ -645,7 +456,7 @@ class DownloadsPage(BasePage):
         reply = QMessageBox.warning(
             self, "Clear Cache",
             f"Delete ALL cached model files in:\n{d}\n\n"
-            "This removes Whisper and Pyannote caches. "
+            "This removes the speech and speaker models. "
             "They will be re-downloaded on next pipeline run.\n\n"
             "Continue?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
@@ -685,32 +496,6 @@ class DownloadsPage(BasePage):
         if repo_id in self._workers:
             self._log.append(f"⚠  Already downloading: {repo_id}")
             return
-
-        # --- faster-whisper CT2: download via the engine loader ---
-        # CTranslate2 uses its own downloader (not huggingface_hub), so we
-        # trigger the engine's load() which downloads to models_ct2/.
-        if comp.get("load_via_engine"):
-            self._download_via_engine(comp)
-            return
-
-        # --- CrisperWhisper: package install vs model download ---
-        # If the crisperwhisper Python package isn't installed, the "Install
-        # Package" button runs pip in the venv. If the package IS installed
-        # but the model isn't cached, the "Download Model" button downloads
-        # the model via HuggingFace (standard download path).
-        if comp.get("key") == "crisper_whisper":
-            try:
-                import crisperwhisper  # noqa: F401
-                pkg_ok = True
-            except ImportError:
-                pkg_ok = False
-
-            if not pkg_ok:
-                # Package not installed — run pip install
-                self._install_crisperwhisper_package(comp)
-                return
-            # Package installed — fall through to the standard HF download
-            # path below (the model needs to be downloaded via huggingface_hub)
 
         # --- Re-download confirmation (HF cache components) ---
         if is_model_cached(repo_id):
@@ -768,199 +553,6 @@ class DownloadsPage(BasePage):
                 progress.setValue(0)
         self._refresh_component_status(comp)
         self.log(f"Started download: {repo_id}")
-
-    def _download_via_engine(self, comp: dict) -> None:
-        """Download faster-whisper CT2 model by triggering the engine loader.
-
-        CTranslate2 uses its own downloader (not huggingface_hub), so the
-        standard _DownloadWorker doesn't work. Instead we call the
-        FasterWhisperAsrEngine.load() on a background thread, which
-        downloads the model to models_ct2/ via CTranslate2's loader.
-
-        Thread safety: uses the proper Qt signal-chain cleanup pattern:
-        - worker.finished → thread.quit (stop the event loop)
-        - worker.finished → worker.deleteLater (clean up worker)
-        - thread.finished → thread.deleteLater (clean up thread)
-        The _on_finished handler updates the UI but does NOT manually
-        quit/wait the thread — the signal chain handles it safely.
-        """
-        repo_id = comp["repo_id"]
-        if repo_id in self._workers:
-            self._log.append(f"⚠  Already downloading: {repo_id}")
-            return
-
-        # Re-download confirmation for CT2 model
-        if _is_ct2_cached():
-            reply = QMessageBox.question(
-                self, "Re-download",
-                f"'{comp['name']}' is already cached (CT2). Re-download anyway?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            )
-            if reply != QMessageBox.Yes:
-                return
-            # Wipe the CT2 cache so the engine re-downloads
-            import os
-            import shutil
-            from pathlib import Path
-            cache_dir = (
-                Path(os.environ.get("APPDATA", str(Path.home())))
-                / "VibeVoiceStudio" / "models_ct2"
-            )
-            if cache_dir.exists():
-                shutil.rmtree(cache_dir, ignore_errors=True)
-                self._log.append(f"🗑  Cleared CT2 cache: {cache_dir}")
-
-        self._log.append(f"⬇  Downloading {comp['name']} via engine loader…")
-        self.log(f"Started CT2 download: {repo_id}")
-
-        worker = _CT2DownloadWorker(repo_id)
-        thread = QThread()
-        worker.moveToThread(thread)
-
-        # Signal chain for safe cleanup (the Qt-recommended pattern):
-        # When the worker finishes, tell the thread to quit and schedule
-        # the worker for deletion. When the thread finishes, schedule it
-        # for deletion too. This avoids "Destroyed while thread is still
-        # running" crashes.
-        thread.started.connect(worker.run)
-        worker.finished.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-
-        # Connect UI update handlers
-        worker.log.connect(self._log.append)
-        worker.finished.connect(
-            lambda ok, msg: self._on_ct2_finished(repo_id, ok, msg)
-        )
-
-        # Keep references so Python GC doesn't collect them prematurely.
-        # They'll be removed in _on_ct2_finished (which runs BEFORE
-        # thread.quit/deleteLater due to connection order).
-        self._workers[repo_id] = worker
-        self._threads[repo_id] = thread
-
-        thread.start()
-
-        # Show progress bar
-        row = self._component_rows.get(comp["key"])
-        if row is not None:
-            progress = row.property("progress")
-            if progress is not None:
-                progress.setVisible(True)
-                progress.setValue(0)
-        self._refresh_component_status(comp)
-
-    def _install_crisperwhisper_package(self, comp: dict) -> None:
-        """Install the crisperwhisper Python package via pip in the venv.
-
-        Runs pip install as a subprocess on a background thread, then refreshes
-        the Downloads page status. The user sees progress in the log panel.
-        """
-        import sys
-        from PySide6.QtCore import QThread, QObject, Signal
-
-        # Find the venv python executable (same one running the app)
-        python_exe = sys.executable
-
-        self._log.append(f"⬇  Installing crisperwhisper[transformers] via {python_exe}…")
-        self.log("Installing CrisperWhisper package…")
-
-        class _PipWorker(QObject):
-            log = Signal(str)
-            finished = Signal(bool, str)
-
-            def __init__(self, exe):
-                super().__init__()
-                self._exe = exe
-
-            def run(self):
-                import subprocess
-                try:
-                    self.log.emit("Running: pip install crisperwhisper[transformers]")
-                    result = subprocess.run(
-                        [self._exe, "-m", "pip", "install", "crisperwhisper[transformers]"],
-                        capture_output=True, text=True, timeout=300,
-                    )
-                    if result.returncode == 0:
-                        self.log.emit("✅ pip install succeeded")
-                        # Log last 5 lines of stdout for visibility
-                        for line in result.stdout.strip().split("\n")[-5:]:
-                            if line.strip():
-                                self.log.emit(f"  {line.strip()}")
-                        self.finished.emit(True, "Package installed successfully")
-                    else:
-                        self.log.emit(f"❌ pip install failed (exit code {result.returncode})")
-                        # Log last 10 lines of stderr for debugging
-                        for line in result.stderr.strip().split("\n")[-10:]:
-                            if line.strip():
-                                self.log.emit(f"  {line.strip()}")
-                        self.finished.emit(False, f"pip install failed (exit code {result.returncode})")
-                except subprocess.TimeoutExpired:
-                    self.finished.emit(False, "pip install timed out (300s)")
-                except Exception as e:
-                    self.finished.emit(False, str(e))
-
-        worker = _PipWorker(python_exe)
-        thread = QThread()
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.log.connect(self._log.append)
-        worker.finished.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-        worker.finished.connect(self._on_cw_package_installed)
-        thread.start()
-
-        # Keep references (cleaned up via deleteLater)
-        self._workers["crisper_whisper_pkg"] = worker
-        self._threads["crisper_whisper_pkg"] = thread
-
-    @Slot(bool, str)
-    def _on_cw_package_installed(self, success: bool, message: str) -> None:
-        """Handle CrisperWhisper package install completion."""
-        self._workers.pop("crisper_whisper_pkg", None)
-        self._threads.pop("crisper_whisper_pkg", None)
-        if success:
-            self._log.append(f"✅  {message}")
-            self.log("CrisperWhisper package installed. You can now use the CrisperWhisper engine.")
-        else:
-            self._log.append(f"❌  {message}")
-            self.log(f"CrisperWhisper package install failed: {message}")
-        # Refresh the component status (will now show "Download Model" if
-        # the package was installed, or re-show "Install Package" if it failed)
-        self.refresh()
-
-    @Slot(str, bool, str)
-    def _on_ct2_finished(self, repo_id: str, success: bool, message: str) -> None:
-        """Handle CT2 download completion (separate from HF download handler).
-
-        Does NOT call thread.quit() or thread.wait() — the signal chain
-        (worker.finished → thread.quit → thread.finished → deleteLater)
-        handles thread cleanup safely. We just update the UI and remove
-        our references (the thread/worker objects are kept alive by Qt's
-        deleteLater mechanism until they're actually deleted).
-        """
-        # Remove our references — the objects are still alive via Qt's
-        # deleteLater queue and will be cleaned up after thread.finished.
-        self._workers.pop(repo_id, None)
-        self._threads.pop(repo_id, None)
-
-        comp = self._find_comp_by_repo(repo_id)
-        if comp is not None:
-            row = self._component_rows.get(comp["key"])
-            if row is not None:
-                progress = row.property("progress")
-                if progress is not None:
-                    progress.setVisible(False)
-                    progress.setValue(0)
-            self._refresh_component_status(comp)
-
-        if success:
-            self._log.append(f"✅  {repo_id}: {message}")
-            self.log(f"CT2 download complete: {repo_id}")
-        else:
-            self._log.append(f"❌  {repo_id}: {message}")
-            self.log(f"CT2 download failed: {repo_id} — {message}")
 
     @Slot(str, float)
     def _on_progress(self, repo_id: str, p: float) -> None:

@@ -28,8 +28,7 @@ TECH_STACK = [
     ("Python",            "Application runtime (3.12+)"),
     ("PySide6 / Qt6",     "Cross-platform desktop GUI"),
     ("PyTorch (CUDA)",    "Tensor compute + GPU inference"),
-    ("Transformers",      "HuggingFace model loading (Whisper fallback)"),
-    ("faster-whisper",    "CTranslate2 Whisper inference (primary ASR engine)"),
+    ("Transformers",      "Runs the Canary 1B v2 speech model"),
     ("Pyannote.audio",    "Speaker diarization (3.1)"),
     ("Silero VAD",        "Voice Activity Detection (torch.hub)"),
     ("HuggingFace Hub",   "Model download + cache"),
@@ -53,25 +52,20 @@ LICENSES = [
     ("PySide6 / Qt6",             "LGPL v3 (Qt). PySide6 is dual-licensed for distribution."),
     ("PyTorch",                   "BSD-style license."),
     ("Transformers",              "Apache License 2.0."),
-    ("faster-whisper",            "MIT License."),
-    ("CTranslate2",               "MIT License."),
     ("HuggingFace Hub",           "Apache License 2.0."),
     ("Pyannote.audio",            "MIT License."),
     ("Silero VAD",                "MIT License."),
     ("python-docx",               "MIT License."),
     ("FFmpeg",                    "LGPL v2.1+ (configure with --enable-gpl for GPL)."),
-    ("OpenAI Whisper",            "MIT License."),
+    ("NVIDIA Canary 1B v2",       "CC BY 4.0."),
 ]
 
-# The single transcription mode shown on the About page (since V2.1,
-# RemoveMOSS-Complete — the legacy MOSS End-to-End and Whisper Only modes
-# were removed; Whisper + Diarization now covers all use cases).
 TRANSCRIPTION_MODES = [
     {
         "icon": "lightning",
-        "name": "Whisper + Diarization",
-        "flow": "VAD -> Whisper -> Pyannote",
-        "desc": "Best accuracy. faster-whisper CT2 for transcription with "
+        "name": "Speech + speakers",
+        "flow": "VAD -> Canary -> Pyannote",
+        "desc": "Canary 1B v2 for transcription with "
                 "word-level timestamps + Pyannote 3.1 for speaker "
                 "identification. Word-level speaker assignment via the M2 "
                 "algorithm.",
@@ -124,7 +118,7 @@ class AboutPage(BasePage):
         # ---- Credits ------------------------------------------------------
         credits = QLabel(
             "Built for the open-source speech community. "
-            "Thanks to the Whisper, Pyannote, and Silero teams."
+            "Thanks to the NVIDIA NeMo, Pyannote, and Silero teams."
         )
         credits.setWordWrap(True)
         credits.setAlignment(Qt.AlignCenter)
@@ -196,7 +190,7 @@ class AboutPage(BasePage):
         # Pipeline flow - 5 stages in a horizontal row
         stages = [
             ("VAD",        "Silero VAD",        "#10b981"),
-            ("ASR",        "Whisper Turbo",     "#60a5fa"),
+            ("ASR",        "Canary 1B v2",      "#60a5fa"),
             ("Alignment",  "Pass-through",     "#a78bfa"),
             ("Speaker",    "Pyannote 3.1",      "#f59e0b"),
             ("Export",     "TXT/SRT/JSON/...",  "#34d399"),

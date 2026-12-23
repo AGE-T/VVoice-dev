@@ -1,22 +1,4 @@
-"""VibeVoice Studio - Pipeline Worker
-
-QThread worker that runs the pipeline architecture on a background thread.
-Used by both the Transcription page (batch mode) and Live page (chunked mode).
-
-Single transcription mode (since V2.1 — MOSS was removed):
-    - "whisper_diarization": SileroVad + faster-whisper CT2 + pass-through
-                              align + Pyannote 3.1 (best accuracy, needs
-                              HuggingFace token for the speaker-diarization
-                              model).
-
-Legacy mode keys "whisper_only" and "moss_e2e" are kept as deprecated
-backwards-compat aliases inside EnginePool so any code path that still
-passes them (e.g. an old saved `transcription_mode` value restored from
-settings) gets the same Faster-Whisper engine as `whisper_diarization`.
-
-Engines are loaded ONCE (via EnginePool) and reused across pipeline runs.
-The first run loads them (3-5s), subsequent runs reuse the cached instances
-(instant). This saves significant time on every transcription after the first.
+"""Runs the pipeline on a worker thread and reports to the page with signals.
 """
 from __future__ import annotations
 
@@ -39,7 +21,7 @@ logger = logging.getLogger(__name__)
 # that still passes them (e.g. a restored settings value) gets a sensible
 # display name; EnginePool normalizes them all to Faster-Whisper.
 MODE_NAMES = {
-    "whisper_diarization": "Whisper + Diarization",
+    "whisper_diarization": "Canary + Diarization",
 }
 
 VALID_MODES = {"whisper_diarization"}
@@ -68,27 +50,19 @@ class PipelineWorker(QThread):
         files: list[str],
         language: str = "auto",
         mode: str = "whisper_diarization",
-        hotwords: str = "",
         min_speakers: Optional[int] = None,
         max_speakers: Optional[int] = None,
         advanced_options: Optional[dict] = None,
-        engine_id: str = "faster_whisper",
     ):
         super().__init__()
         self._files = files
         self._language = language
-        self._hotwords = hotwords or ""
         self._min_speakers = min_speakers
         self._max_speakers = max_speakers
         # Advanced ASR options (M2). Dict of overrides passed through to
         # AsrOptions. None → use AsrOptions defaults (backwards-compatible
-        # with callers that only set language/hotwords, e.g. live mode).
+        # with callers that only set the language).
         self._advanced_options = advanced_options
-        # V2.2 (ModularASR-Registry-Capabilities): which ASR engine to use.
-        # Defaults to "faster_whisper" for backwards-compat with callers that
-        # don't pass engine_id (e.g. live_page.py). The EnginePool forwards
-        # this to AsrEngineRegistry.create(engine_id).
-        self._engine_id = engine_id
         if mode not in VALID_MODES:
             mode = "whisper_diarization"
         self._mode = mode
@@ -129,17 +103,6 @@ class PipelineWorker(QThread):
 
             asr, asr_impl = engine_pool.get_asr(
                 self._mode, self._emit_status,
-                engine_id=self._engine_id,
-                # V2.4 (Issue 4 — Fix-CW-Speakers-UI-Quality): forward the
-                # CrisperWhisper model size (if set) so the pool calls
-                # engine.set_model_size() BEFORE load(). Only CrisperWhisper
-                # honors this — faster_whisper callers don't set the key, so
-                # model_size resolves to None and the pool's cache key stays
-                # ``"faster_whisper_asr"`` (no behaviour change for FW).
-                model_size=(
-                    self._advanced_options.get("crisperwhisper_model_size")
-                    if self._advanced_options else None
-                ),
             )
             engine_status["asr"] = asr_impl
 
@@ -200,39 +163,9 @@ class PipelineWorker(QThread):
                     self.progress.emit("Loading Audio", 0.0)
 
                     audio, sr = AudioPreprocessor.load_file(filepath)
-                    # M2: wire advanced ASR options through to AsrOptions.
-                    # If self._advanced_options is None, AsrOptions uses its
-                    # defaults — backwards-compatible with callers that only
-                    # set language/hotwords (live mode).
-                    adv = self._advanced_options or {}
                     options = AsrOptions(
                         language=self._language,
-                        hotwords=self._hotwords,
-                        task=adv.get("task", "transcribe"),
-                        beam_size=adv.get("beam_size", 1),
-                        temperature=adv.get("temperature", "0.0,0.2,0.4,0.6,0.8,1.0"),
-                        chunk_length_s=adv.get("chunk_length_s", 30),
-                        batch_size=adv.get("batch_size", 1),
-                        word_timestamps=adv.get("word_timestamps", True),
-                        condition_on_prev_tokens=adv.get("condition_on_prev_tokens", True),
-                        compression_ratio_threshold=adv.get("compression_ratio_threshold", 2.4),
-                        no_speech_threshold=adv.get("no_speech_threshold", 0.6),
-                        logprob_threshold=adv.get("logprob_threshold", -1.0),
-                        max_new_tokens=adv.get("max_new_tokens", 224),
-                        # V2.3 (CrisperWhisper-Integration-UI): forward the
-                        # verbatim/intended mode to the CrisperWhisper engine.
-                        # Harmlessly defaults to "verbatim" for faster-whisper
-                        # (the field is only read when engine_id == "crisper_whisper").
-                        crisperwhisper_mode=adv.get("crisperwhisper_mode", "verbatim"),
-                        # V2.4 (Issue 4 — Fix-CW-Speakers-UI-Quality): forward
-                        # the CrisperWhisper model size label so non-UI callers
-                        # (e.g. a future CLI) can read it from AsrOptions. The
-                        # engine itself does NOT read this at transcribe() time
-                        # — model size is applied at load() time via
-                        # EnginePool.get_asr(model_size=...) above, which calls
-                        # engine.set_model_size() BEFORE load(). Harmlessly
-                        # defaults to "large" for faster-whisper.
-                        crisperwhisper_model_size=adv.get("crisperwhisper_model_size", "large"),
+                        task=(self._advanced_options or {}).get("task", "transcribe"),
                     )
 
                     # Run pipeline

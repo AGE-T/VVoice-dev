@@ -1,25 +1,4 @@
-"""VibeVoice Studio — ASR Engine Registry
-
-A plugin-style registry for ASR engines. Engines register themselves at import
-time. The EnginePool and UI query the registry to discover available engines,
-their capabilities, and how to construct them.
-
-Adding a new ASR engine:
-    1. Create a module under asr/engines/<name>/
-    2. Implement the AsrEngine interface (see pipeline/engines.py)
-    3. Register via AsrEngineRegistry.register(...) — typically called from the
-       engine package's ``__init__.py`` so registration happens automatically
-       when the package is imported by ``asr/engines/__init__.py``
-
-No other code changes needed. The EnginePool, UI, and pipeline all work with
-the new engine automatically (UI shows/hides options based on the declared
-EngineCapabilities, NOT based on engine names).
-
-V2.2 (ModularASR-Registry-Capabilities): introduced to support CrisperWhisper
-as a first-class ASR backend alongside faster-whisper. The EnginePool no
-longer hardcodes FasterWhisperAsrEngine — it calls AsrEngineRegistry.create(
-engine_id) instead. The first registered engine is "faster_whisper"; the
-CrisperWhisper engine will be added in a follow-up task.
+"""The known speech engines. The pipeline asks for one by its id.
 """
 from __future__ import annotations
 
@@ -35,8 +14,8 @@ logger = logging.getLogger(__name__)
 @dataclass
 class AsrEngineFactory:
     """Factory + metadata for a registered ASR engine."""
-    engine_id: str                          # "faster_whisper", "crisper_whisper"
-    display_name: str                       # "Faster-Whisper (CT2)"
+    engine_id: str                          # "canary"
+    display_name: str                       # "Canary 1B v2"
     factory: Callable[..., object]          # constructor: create(**kwargs) -> AsrEngine
     capabilities: EngineCapabilities
     description: str = ""                   # short human-readable summary
@@ -79,7 +58,7 @@ class AsrEngineRegistry:
         """Construct an ASR engine instance by ID.
 
         Args:
-            engine_id: which engine to construct (e.g. "faster_whisper")
+            engine_id: which engine to construct (e.g. "canary")
             **kwargs: passed through to the engine's constructor
 
         Returns: a fresh AsrEngine instance (NOT loaded — caller must call

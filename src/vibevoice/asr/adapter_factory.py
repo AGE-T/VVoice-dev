@@ -12,7 +12,7 @@ Mirrors the TypeScript `adapter-factory.ts`.
 from __future__ import annotations
 
 from .types import AsrAdapter, AsrModelMeta
-from .adapters.whisper_adapter import WhisperAdapter
+from .adapters.engine_adapter import EngineAdapter
 
 # Cache of adapter instances keyed by model id (one per model).
 _cache: dict[str, AsrAdapter] = {}
@@ -33,9 +33,4 @@ def release_adapter(model_id: str) -> None:
 
 
 def _create_adapter(meta: AsrModelMeta) -> AsrAdapter:
-    """Instantiate the concrete adapter for a model's engine family."""
-    engine_map = {"whisper": WhisperAdapter}
-    cls = engine_map.get(meta.engine.value)
-    if cls is None:
-        raise ValueError(f"Unknown engine '{meta.engine}' for model {meta.id}")
-    return cls(meta)
+    return EngineAdapter(meta)

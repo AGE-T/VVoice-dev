@@ -3,6 +3,7 @@
 Only looks the packages up (nothing is imported), so a complete environment
 is checked in about a second. `--check` reports without installing.
 """
+import importlib.metadata
 import importlib.util
 import shutil
 import subprocess
@@ -11,8 +12,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ("PySide6.QtSvg", "torch", "torchaudio", "transformers", "accelerate",
-           "faster_whisper", "crisperwhisper", "pyannote.audio", "huggingface_hub",
+           "pyannote.audio", "huggingface_hub",
            "librosa", "soundfile", "sounddevice", "numpy", "psutil", "docx")
+
+TRANSFORMERS = (5, 27)
+
+
+def version(package: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in importlib.metadata.version(package).split(".")[:2])
 
 
 def missing() -> list[str]:
@@ -26,7 +33,10 @@ def missing() -> list[str]:
         child = name.partition(".")[2]
         return any(list(Path(p).glob(child + "*"))
                    for p in importlib.util.find_spec(parent).submodule_search_locations or [])
-    return [m for m in MODULES if not found(m)]
+    lost = [m for m in MODULES if not found(m)]
+    if "transformers" not in lost and version("transformers") < TRANSFORMERS:
+        lost.append("transformers")          # present, but too old for Canary
+    return lost
 
 
 def pip(*args: str) -> bool:

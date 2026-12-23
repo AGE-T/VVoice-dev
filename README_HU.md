@@ -37,12 +37,16 @@ feltételeit, majd illeszd be a tokent a Settings oldalon, és nyomd meg a
 **Test Token** gombot. Token nélkül is van leirat, de minden egyetlen beszélő
 alá kerül, és ezt a program jelzi.
 
-## Beszédmodellek
+## Beszédmodell
 
-| Motor | Modell | Mire jó? | Licenc |
-|---|---|---|---|
-| Faster-Whisper | Whisper Large V3 Turbo | Gyors, mindennapi használat | MIT |
-| CrisperWhisper | CrisperWhisper 2.0 | Szó szerinti szöveg, töltelékszavakkal | Csak nem kereskedelmi kutatásra, a leirat is |
+A felismerést az NVIDIA [Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2)
+modellje végzi (3,9 GB, CC BY 4.0 licenc, kereskedelmi célra is használható). Az
+itt kimért modellek közül ez hibázott a legkevesebbet élő magyar beszéden.
+
+25 európai nyelvet ismer: angol, bolgár, cseh, dán, észt, finn, francia, görög,
+holland, horvát, lengyel, lett, litván, magyar, máltai, német, olasz, orosz,
+portugál, román, spanyol, svéd, szlovák, szlovén, ukrán. Egy felvételen belül
+egyetlen nyelvvel számol. Angolra fordítani is tud.
 
 ## Fejlesztés
 

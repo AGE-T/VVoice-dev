@@ -1,32 +1,6 @@
-"""
-VibeVoice Studio — Transcription Page
+"""Transcription page: files in, transcript with speakers out.
 
-The main batch-transcription studio. There is exactly ONE transcription mode:
-
-  • Whisper + Diarization — VAD → faster-whisper CT2 → Pyannote 3.1
-    Best accuracy, word-level speaker assignment, needs HF token.
-
-(The legacy "Whisper Only" and "MOSS End-to-End" modes were removed in V2.1.
-whisper_only was just faster-whisper without diarization, which the Whisper +
-Diarization mode already covers. MOSS was removed because it caused sampling
-crashes and adapter issues. EnginePool still accepts the legacy "whisper_only"
-and "moss_e2e" keys as deprecated backwards-compat aliases that normalize to
-Faster-Whisper, so any old saved `transcription_mode` value still works.)
-
-UI:
-  • Mode selector (single card showing the Whisper + Diarization pipeline)
-  • Drop zone (drag & drop + click-to-browse + folder browse)
-  • File queue (QListWidget with status icons ⏳🔄✅❌, Remove/Clear)
-  • Common options: language combo + hotwords
-  • Whisper Advanced Options panel (always shown)
-  • Action bar: Start Transcription, Cancel, progress, elapsed time
-  • Results: QTabWidget (Transcript / Segments / Speakers / Statistics) +
-    quick export buttons
-  • Background QThread worker (PipelineWorker) runs the pipeline
-  • Video files are piped through FFmpeg first
-  • HistoryEntry is added after every successful file
-  • Whisper advanced options persist across sessions via settings_store
-  • Selected mode persists across sessions via settings_store
+Every file goes through VAD, Canary and Pyannote (see pipeline/pipeline.py).
 """
 
 from __future__ import annotations
@@ -49,7 +23,6 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -61,7 +34,6 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QProgressBar,
     QPushButton,
-    QRadioButton,
     QScrollArea,
     QSpinBox,
     QTableWidget,
@@ -88,13 +60,12 @@ from ...utils.ffmpeg import (
 MODE_DEFINITIONS: list[dict] = [
     {
         "key": "whisper_diarization",
-        "name": "Whisper + Diarization",
+        "name": "Speech + speakers",
         "description": "Best accuracy with speaker labels",
-        "flow": "VAD → Whisper → Pyannote",
+        "flow": "VAD → Canary → Pyannote",
         "badge": "Needs HF token",
         "badge_color": "#f59e0b",
         "tag": "Best accuracy",
-        "needs_whisper_panel": True,
     },
 ]
 
@@ -117,80 +88,38 @@ SPEAKER_COLORS: list[str] = [
 ]
 
 # --------------------------------------------------------------------------
-# Language names (50+) — code → display name
+# Languages of the speech model — code → display name
 # --------------------------------------------------------------------------
 
 LANGUAGE_NAMES: dict[str, str] = {
     "auto": "Auto-detect",
-    "en": "English",
-    "zh": "Chinese (Simplified)",
-    "es": "Spanish",
-    "fr": "French",
-    "de": "German",
     "hu": "Magyar",
-    "ja": "Japanese",
-    "ko": "Korean",
-    "ru": "Russian",
-    "ar": "Arabic",
-    "hi": "Hindi",
-    "pt": "Portuguese",
-    "it": "Italian",
-    "nl": "Dutch",
-    "pl": "Polish",
-    "tr": "Turkish",
-    "uk": "Ukrainian",
-    "sv": "Swedish",
-    "no": "Norwegian",
-    "da": "Danish",
-    "fi": "Finnish",
-    "cs": "Czech",
-    "el": "Greek",
-    "he": "Hebrew",
-    "id": "Indonesian",
-    "ms": "Malay",
-    "th": "Thai",
-    "vi": "Vietnamese",
-    "ro": "Romanian",
+    "en": "English",
+    "de": "German",
     "bg": "Bulgarian",
     "hr": "Croatian",
-    "sr": "Serbian",
+    "cs": "Czech",
+    "da": "Danish",
+    "nl": "Dutch",
+    "et": "Estonian",
+    "fi": "Finnish",
+    "fr": "French",
+    "el": "Greek",
+    "it": "Italian",
+    "lv": "Latvian",
+    "lt": "Lithuanian",
+    "mt": "Maltese",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ro": "Romanian",
+    "ru": "Russian",
     "sk": "Slovak",
     "sl": "Slovenian",
-    "lt": "Lithuanian",
-    "lv": "Latvian",
-    "et": "Estonian",
-    "fa": "Persian",
-    "ur": "Urdu",
-    "bn": "Bengali",
-    "ta": "Tamil",
-    "te": "Telugu",
-    "mr": "Marathi",
-    "gu": "Gujarati",
-    "kn": "Kannada",
-    "ml": "Malayalam",
-    "pa": "Punjabi",
-    "ca": "Catalan",
-    "gl": "Galician",
-    "eu": "Basque",
-    "af": "Afrikaans",
-    "sw": "Swahili",
-    "tl": "Tagalog",
-    "cy": "Welsh",
-    "ga": "Irish",
-    "is": "Icelandic",
-    "mk": "Macedonian",
-    "az": "Azerbaijani",
-    "kk": "Kazakh",
-    "uz": "Uzbek",
-    "mn": "Mongolian",
-    "my": "Burmese",
-    "km": "Khmer",
-    "lo": "Lao",
-    "ne": "Nepali",
-    "si": "Sinhala",
+    "es": "Spanish",
+    "sv": "Swedish",
+    "uk": "Ukrainian",
 }
 
-# Ordered list of languages shown in the combo.
 LANGUAGE_CODES: list[str] = list(LANGUAGE_NAMES.keys())
 
 
@@ -239,10 +168,7 @@ class TranscriptionPage(BasePage):
         self._items: dict[str, tuple[str, str]] = {}
         self._run_ids: list[str] = []        # rows of the current run, in order
         self._finished_ids: set[str] = set()  # rows already transcribed
-        # Selected mode key (always "whisper_diarization" now — MOSS was
-        # removed in V2.1). Kept as instance state so legacy saved settings
-        # that say "moss_e2e" or "whisper_only" get cleanly normalized back
-        # to DEFAULT_MODE by _restore_mode_from_settings.
+        # There is one mode; an unknown saved one becomes DEFAULT_MODE.
         self._selected_mode: str = DEFAULT_MODE
         # Speaker rename map: original label (e.g. "Speaker 1") → user name
         # (e.g. "Tomi"). Reset whenever the user switches to a different
@@ -262,23 +188,6 @@ class TranscriptionPage(BasePage):
         self._container_layout.setSpacing(12)
 
         self._build_mode_and_files()
-        # V2.4 (Issue 2 — Fix-CW-Speakers-UI-Quality): _build_file_queue()
-        # was removed — the file list + Remove/Clear buttons are now built
-        # INSIDE _build_mode_and_files() (in the "Add Files" group on the
-        # right side). One panel instead of two → saves vertical space.
-        # V2.4 (Issue 3 — Fix-CW-Speakers-UI-Quality): Common Options and
-        # Whisper Advanced Options go side by side in a QHBoxLayout instead
-        # of stacked vertically. _build_options_card() builds self._options_group
-        # and _build_whisper_advanced() builds self._whisper_group — neither
-        # adds itself to the container directly; we add both to the row here.
-        self._build_options_card()
-        self._build_whisper_advanced()
-        options_row = QHBoxLayout()
-        options_row.setSpacing(10)
-        options_row.setContentsMargins(0, 0, 0, 0)
-        options_row.addWidget(self._options_group, 1)
-        options_row.addWidget(self._whisper_group, 1)
-        self._container_layout.addLayout(options_row)
         self._build_action_bar()
         self._build_results_card()
 
@@ -289,18 +198,13 @@ class TranscriptionPage(BasePage):
         # ----- Initial population ---------------------------------------
         self._populate_language_combo()
         self._restore_mode_from_settings()
-        self._refresh_mode_visibility()
-        self._load_whisper_settings()
-        # V2.2 (ModularASR-Registry-Capabilities): restore the saved ASR
-        # engine and apply capability-driven visibility. Done AFTER
-        # _build_whisper_advanced() so the radio buttons exist when
-        # _on_engine_changed tries to show/hide them.
-        self._restore_engine_from_settings()
+        self._translate_check.setChecked(
+            self.ctx.settings.get("default_task", "transcribe") == "translate")
         self._update_action_state()
 
     # ============================================================ MODE + FILES
     def _build_mode_and_files(self) -> None:
-        """Build mode selector (left) + file drop zone (right) in one row."""
+        """Mode and options on the left, files on the right."""
         outer = QHBoxLayout()
         outer.setSpacing(10)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -323,8 +227,13 @@ class TranscriptionPage(BasePage):
             card.clicked.connect(self._on_mode_card_clicked)
             mode_layout.addWidget(card)
 
-        mode_layout.addStretch()
-        outer.addWidget(mode_group, 1)
+        self._build_options_card()
+        left = QVBoxLayout()
+        left.setSpacing(12)
+        left.addWidget(mode_group)
+        left.addWidget(self._options_group)
+        left.addStretch()
+        outer.addLayout(left, 1)
 
         # ── RIGHT: Drop zone + browse buttons + file list + Remove/Clear ──
         # V2.4 (Issue 2 — Fix-CW-Speakers-UI-Quality): the file list + Remove/
@@ -401,7 +310,7 @@ class TranscriptionPage(BasePage):
         card.setObjectName("modeCard")
         card.setCheckable(True)
         card.setCursor(Qt.PointingHandCursor)
-        card.setMinimumHeight(50)
+        card.setMinimumHeight(60)
         card.setText("")
 
         inner = QHBoxLayout(card)
@@ -496,7 +405,6 @@ class TranscriptionPage(BasePage):
             return
         self._selected_mode = mode_key
         self._apply_mode_card_style(mode_key)
-        self._refresh_mode_visibility()
         # Persist to settings.
         try:
             self.ctx.settings.set("transcription_mode", mode_key)
@@ -520,26 +428,6 @@ class TranscriptionPage(BasePage):
             saved = DEFAULT_MODE
         # _select_mode also persists, but that's fine — it's a no-op write.
         self._select_mode(saved)
-
-    def _refresh_mode_visibility(self) -> None:
-        """Show/hide the Whisper Advanced Options panel based on the mode.
-
-        With only one mode (whisper_diarization) the panel is always shown.
-        The branching is kept for symmetry with the previous multi-mode
-        implementation and so the panel auto-shows if a legacy mode key ever
-        falls through to DEFAULT_MODE.
-        """
-        mode_def = next(
-            (m for m in MODE_DEFINITIONS if m["key"] == self._selected_mode),
-            None,
-        )
-        if mode_def is None:
-            show_whisper = False
-        else:
-            show_whisper = mode_def.get("needs_whisper_panel", False)
-
-        self._whisper_group.setVisible(show_whisper)
-        self._whisper_group.setMaximumHeight(16777215 if show_whisper else 0)
 
     # ============================================================ DROPZONE
     # M1: _build_drop_zone() was merged into _build_mode_and_files() above.
@@ -654,76 +542,15 @@ class TranscriptionPage(BasePage):
         layout.setContentsMargins(14, 16, 14, 14)
         layout.setSpacing(8)
 
-        # ── V2.2 (ModularASR-Registry-Capabilities): ASR engine selector ──
-        # The dropdown is populated from the AsrEngineRegistry. Each engine
-        # declares its capabilities at registration time; the UI reacts to
-        # those capabilities (see _on_engine_changed) — NOT to engine names.
-        # Adding a new engine = register it + it appears here automatically.
-        from ...asr.registry import AsrEngineRegistry
-        engine_row = QHBoxLayout()
-        engine_row.setSpacing(8)
-        engine_row.addWidget(QLabel("ASR Engine:"))
-        self._engine_combo = QComboBox()
-        self._engine_combo.setMinimumWidth(200)
-        # Populate from the registry. Each item carries the display_name as
-        # its visible text and the engine_id as its userData (retrievable via
-        # currentData()). If the registry is empty (shouldn't happen —
-        # asr/__init__.py imports the engines package which registers
-        # faster_whisper), we fall back to a single hardcoded entry so the
-        # UI still renders.
-        factories = AsrEngineRegistry.list_factories()
-        if not factories:
-            self._engine_combo.addItem("Faster-Whisper (CT2)", "faster_whisper")
-        else:
-            for factory in factories:
-                self._engine_combo.addItem(factory.display_name, factory.engine_id)
-        self._engine_combo.setToolTip(
-            "Which ASR engine to use for transcription. Available options "
-            "and their capabilities are discovered automatically from the "
-            "engine registry — the options below adapt to the selected "
-            "engine's capabilities."
-        )
-        engine_row.addWidget(self._engine_combo, 1)
-        engine_row.addStretch()
-        layout.addLayout(engine_row, 0, 0, 1, 2)
-
         layout.addWidget(QLabel("Language:"), 1, 0)
         self._lang_combo = QComboBox()
         self._lang_combo.setMinimumWidth(200)
         layout.addWidget(self._lang_combo, 1, 1)
-        # Keep a reference to the hotwords label so _on_engine_changed can
-        # show/hide it together with the line edit (capability-driven).
-        self._hotwords_label = QLabel("Hotwords:")
-        layout.addWidget(self._hotwords_label, 2, 0)
-        self._hotwords_edit = QLineEdit()
-        self._hotwords_edit.setPlaceholderText(
-            "Comma-separated bias terms (model-dependent)"
-        )
-        layout.addWidget(self._hotwords_edit, 2, 1)
-
-        # ── V2.3 (CrisperWhisper-Integration-UI): Verbatim/Intended mode ──
-        # Capability-driven — only shown if the selected engine supports BOTH
-        # modes (currently only CrisperWhisper). Visibility is flipped in
-        # _on_engine_changed() based on caps.supports_verbatim and
-        # caps.supports_intended. Faster-Whisper (the default engine) hides
-        # this row entirely; the engine uses its internal default mode.
-        self._mode_label = QLabel("Transcription mode:")
-        self._mode_label.setToolTip(
-            "• Verbatim — preserve exactly what was spoken (fillers, stutters, "
-            "  false starts, vocal events like [UM], [LAUGHTER]).\n"
-            "• Intended — clean, readable transcript (numbers/dates formatted, "
-            "  disfluencies removed).\n\n"
-            "Only available for engines that support both modes (e.g. CrisperWhisper)."
-        )
-        layout.addWidget(self._mode_label, 3, 0)
-        self._mode_combo = QComboBox()
-        self._mode_combo.addItem("Verbatim (what was said)", "verbatim")
-        self._mode_combo.addItem("Intended (what was meant)", "intended")
-        self._mode_combo.setToolTip(self._mode_label.toolTip())
-        layout.addWidget(self._mode_combo, 3, 1)
-        # Initially hidden — _on_engine_changed() shows it for CrisperWhisper.
-        self._mode_label.setVisible(False)
-        self._mode_combo.setVisible(False)
+        self._translate_check = QCheckBox("Translate to English")
+        self._translate_check.setToolTip(
+            "Off: the text is in the language of the recording.\n"
+            "On: the text is an English translation.")
+        layout.addWidget(self._translate_check, 2, 1)
 
         # Speaker count bounds (for Pyannote diarization)
         # Helps when auto-detect misses speakers (e.g. 3 detected as 2)
@@ -750,56 +577,8 @@ class TranscriptionPage(BasePage):
         speaker_row.addStretch()
         layout.addLayout(speaker_row, 4, 1)
 
-        # ── V2.4 (Issue 4 — Fix-CW-Speakers-UI-Quality): CrisperWhisper
-        # model size selector ──
-        # CrisperWhisper 2.0 ships in four sizes (Large / Turbo / Medium /
-        # Small). The selector is engine-specific — only shown when the
-        # CrisperWhisper engine is selected (visibility flipped in
-        # _on_engine_changed via a direct engine_id check, the same pattern
-        # used for the Whisper Advanced Options panel). Faster-Whisper hides
-        # this row entirely — it has its own model selector on the Models
-        # page (the model_id is bound at construction time via the model
-        # registry, not via this mechanism).
-        #
-        # The chosen size flows: UI combo → advanced_options dict (key
-        # "crisperwhisper_model_size") → PipelineWorker → EnginePool.get_asr(
-        # model_size=...) → CrisperWhisperAsrEngine.set_model_size() BEFORE
-        # load(). The pool uses a size-aware cache key so different sizes
-        # coexist in the cache (switching Large→Turbo loads Turbo without
-        # evicting the cached Large instance).
-        self._cw_size_label = QLabel("Model size:")
-        self._cw_size_label.setToolTip(
-            "CrisperWhisper model size. Larger = better quality, slower.\n"
-            "• Large — best quality (default)\n"
-            "• Turbo — fastest, slight quality drop\n"
-            "• Medium — good tradeoff\n"
-            "• Small — smallest, fastest"
-        )
-        layout.addWidget(self._cw_size_label, 5, 0)
-        self._cw_size_combo = QComboBox()
-        self._cw_size_combo.addItem("Large (best)", "large")
-        self._cw_size_combo.addItem("Turbo (fast)", "turbo")
-        self._cw_size_combo.addItem("Medium", "medium")
-        self._cw_size_combo.addItem("Small", "small")
-        self._cw_size_combo.setToolTip(self._cw_size_label.toolTip())
-        layout.addWidget(self._cw_size_combo, 5, 1)
-        # Initially hidden — _on_engine_changed() shows it for CrisperWhisper.
-        self._cw_size_label.setVisible(False)
-        self._cw_size_combo.setVisible(False)
-
         layout.setColumnStretch(1, 1)
-        # V2.4 (Issue 4): store the group as self._options_group instead of
-        # adding it directly to the container. The caller (__init__) now
-        # places self._options_group and self._whisper_group side by side in
-        # a QHBoxLayout (Issue 3 — Common + Advanced side by side). This
-        # method just builds the widget tree and stashes the reference; the
-        # layout placement is the caller's responsibility.
         self._options_group = group
-
-        # Wire up the engine selector AFTER the combo is populated and all
-        # the capability-affected widgets exist. Use currentIndexChanged so
-        # the initial selection also triggers a capability refresh.
-        self._engine_combo.currentIndexChanged.connect(self._on_engine_changed)
 
     def _populate_language_combo(self) -> None:
         self._lang_combo.blockSignals(True)
@@ -814,491 +593,6 @@ class TranscriptionPage(BasePage):
                 self._lang_combo.setCurrentIndex(i)
                 break
         self._lang_combo.blockSignals(False)
-
-    # =========================================== ENGINE SELECTOR (V2.2)
-    @Slot(int)
-    def _on_engine_changed(self, idx: int) -> None:
-        """React to a change in the ASR engine selector.
-
-        V2.2 (ModularASR-Registry-Capabilities): the UI shows/hides options
-        based on the selected engine's declared capabilities — NOT based on
-        the engine's name. This is the single point where capability flags
-        drive UI visibility. Adding a new engine with different capabilities
-        requires NO changes here — the new engine just declares its
-        capabilities at registration time and this method reacts automatically.
-        """
-        from ...asr.registry import AsrEngineRegistry
-
-        if not hasattr(self, "_engine_combo"):
-            # Defensive: signal may fire during construction before the combo
-            # is fully wired. Bail out — the post-construction capability
-            # refresh in __init__ handles the initial state.
-            return
-
-        engine_id = self._engine_combo.currentData() or "faster_whisper"
-
-        # ── Pre-flight check: is the selected engine's package installed? ──
-        # If the user selects CrisperWhisper but the crisperwhisper package
-        # isn't installed, show a clear dialog with the install command and
-        # offer to switch back to faster-whisper. This prevents the confusing
-        # "EngineLoadError" crash that happens when they click Start.
-        if engine_id == "crisper_whisper":
-            try:
-                import crisperwhisper  # noqa: F401
-            except ImportError:
-                from PySide6.QtWidgets import QMessageBox
-                reply = QMessageBox.warning(
-                    self,
-                    "CrisperWhisper not installed",
-                    "The CrisperWhisper package is not installed in this environment.\n\n"
-                    "To use CrisperWhisper, install it with:\n"
-                    "    pip install crisperwhisper[transformers]\n\n"
-                    "Run this in the app's venv:\n"
-                    "    venv\\Scripts\\pip install crisperwhisper[transformers]\n\n"
-                    "Click 'OK' to switch back to Faster-Whisper, or 'Cancel' to "
-                    "keep CrisperWhisper selected (transcription will fail until "
-                    "the package is installed).",
-                    QMessageBox.Ok | QMessageBox.Cancel,
-                    QMessageBox.Ok,
-                )
-                if reply == QMessageBox.Ok:
-                    # Switch back to faster-whisper
-                    for i in range(self._engine_combo.count()):
-                        if self._engine_combo.itemData(i) == "faster_whisper":
-                            self._engine_combo.setCurrentIndex(i)
-                            break
-                    return
-                # User chose Cancel — let them keep CrisperWhisper selected
-                # (they'll get the error on Start, but at least they know why)
-
-        caps = AsrEngineRegistry.get_capabilities(engine_id)
-
-        # ── Hotwords / initial prompt ──
-        # Show the hotwords field if the engine supports EITHER true hotword
-        # boosting OR an initial prompt (faster-whisper uses initial_prompt as
-        # a hotword-biasing mechanism — see FASTER_WHISPER_CAPABILITIES).
-        supports_hotwords_or_prompt = bool(
-            caps.supports_hotwords or caps.supports_initial_prompt
-        )
-        self._hotwords_edit.setVisible(supports_hotwords_or_prompt)
-        self._hotwords_label.setVisible(supports_hotwords_or_prompt)
-
-        # ── Verbatim / Intended mode toggle (V2.3 — CrisperWhisper-Integration-UI) ──
-        # Show the mode toggle only if the engine supports BOTH modes. If only
-        # verbatim is supported (or neither), the toggle is hidden — the engine
-        # uses its default mode internally. CrisperWhisper declares both flags
-        # True; faster-whisper declares both False (it has no mode concept).
-        if hasattr(self, "_mode_label") and hasattr(self, "_mode_combo"):
-            show_mode = bool(
-                caps.supports_verbatim and caps.supports_intended
-            )
-            self._mode_label.setVisible(show_mode)
-            self._mode_combo.setVisible(show_mode)
-
-        # ── V2.4 (Issue 4 — Fix-CW-Speakers-UI-Quality): CrisperWhisper model
-        # size selector ──
-        # Engine-specific UI: the "Model size" dropdown (Large / Turbo / Medium
-        # / Small) is shown ONLY for CrisperWhisper. Faster-Whisper has its
-        # own model registry (the model_id is bound at construction time via
-        # the model_manager, not via this dropdown), so we hide the row for FW.
-        # This is the SECOND place in this method where engine identity matters
-        # for UI visibility (the first is the Whisper Advanced Options panel
-        # below); both are engine-specific by design and noted in comments.
-        if hasattr(self, "_cw_size_label") and hasattr(self, "_cw_size_combo"):
-            show_cw_size = (engine_id == "crisper_whisper")
-            self._cw_size_label.setVisible(show_cw_size)
-            self._cw_size_combo.setVisible(show_cw_size)
-            # Persist the model size selection when the user changes it
-            if show_cw_size:
-                try:
-                    self.ctx.settings.set("crisperwhisper_model_size",
-                                          self._cw_size_combo.currentData() or "large")
-                except Exception:
-                    pass
-
-        # ── Translate task ──
-        # The "translate → English" radio button lives in the Whisper Advanced
-        # Options panel. Show it only if the engine supports translation.
-        # If the engine doesn't support translate and the user had it
-        # selected, fall back to "transcribe" so the next run doesn't fail.
-        if hasattr(self, "_task_translate"):
-            self._task_translate.setVisible(caps.supports_translate)
-            if not caps.supports_translate and self._task_translate.isChecked():
-                self._task_transcribe.setChecked(True)
-
-        # ── Whisper Advanced Options panel visibility ──
-        # This panel is faster-whisper-specific (beam_size, temperature,
-        # condition_on_prev_tokens, etc.). CrisperWhisper has its own API
-        # with different parameters (mode, longform_strategy,
-        # hallucination_mitigation) — those are controlled by the
-        # verbatim/intended toggle above, not this panel.
-        # NOTE: this is the ONE place where engine identity matters for UI
-        # visibility (the panel is engine-specific by design). The rest of
-        # this method uses capability flags, which is the right pattern
-        # for engine-agnostic UI.
-        if hasattr(self, "_whisper_group"):
-            show_advanced = (engine_id == "faster_whisper")
-            self._whisper_group.setVisible(show_advanced)
-            self._whisper_group.setMaximumHeight(
-                16777215 if show_advanced else 0
-            )
-
-        # Log the change so the user sees which engine is active.
-        try:
-            display = self._engine_combo.currentText()
-            self.log(f"ASR engine: {display} (id={engine_id})")
-        except Exception:
-            pass
-
-    def _restore_engine_from_settings(self) -> None:
-        """Restore the saved ASR engine selection, falling back to default.
-
-        Saved engine_ids that are no longer registered (e.g. an engine that
-        was uninstalled) fall back to the first registered engine — typically
-        faster_whisper.
-        """
-        try:
-            saved = self.ctx.settings.get("asr_engine_id", "faster_whisper")
-        except Exception:
-            saved = "faster_whisper"
-        # Find the combo index whose userData matches `saved`. If not found
-        # (engine was uninstalled), fall back to index 0.
-        target_idx = 0
-        for i in range(self._engine_combo.count()):
-            if self._engine_combo.itemData(i) == saved:
-                target_idx = i
-                break
-        self._engine_combo.blockSignals(True)
-        self._engine_combo.setCurrentIndex(target_idx)
-        self._engine_combo.blockSignals(False)
-        # Manually trigger the capability refresh (blockSignals suppressed
-        # the automatic currentIndexChanged emission).
-        self._on_engine_changed(target_idx)
-        # Persist the (possibly-corrected) engine_id.
-        try:
-            self.ctx.settings.set(
-                "asr_engine_id", self._engine_combo.currentData(),
-            )
-        except Exception:
-            pass
-
-    # ===================================================== WHISPER OPTIONS
-    def _build_whisper_advanced(self) -> None:
-        self._whisper_group = QGroupBox("Whisper Advanced Options")
-        self._whisper_group.setStyleSheet(self._group_style())
-        layout = QGridLayout(self._whisper_group)
-        layout.setContentsMargins(14, 16, 14, 14)
-        layout.setSpacing(8)
-
-        # --- Top row: Edit toggle + Reset button ---
-        top_row = QHBoxLayout()
-        top_row.addStretch()
-        self._edit_toggle = QPushButton("Locked")
-        self._edit_toggle.setCheckable(True)
-        self._edit_toggle.setToolTip(
-            "Click to unlock the advanced options for editing.\n"
-            "When locked, scrolling over a spinbox won't accidentally change its value."
-        )
-        self._edit_toggle.clicked.connect(self._on_edit_toggle)
-        top_row.addWidget(self._edit_toggle)
-
-        self._reset_btn = QPushButton("Reset")
-        self._reset_btn.setToolTip("Reset all advanced options to their default values.")
-        self._reset_btn.clicked.connect(self._reset_whisper_defaults)
-        top_row.addWidget(self._reset_btn)
-        layout.addLayout(top_row, 0, 0, 1, 2)
-
-        row = 1  # start after the top row
-
-        # Task (transcribe / translate) — radio group
-        task_label = QLabel("Task:")
-        task_label.setToolTip(
-            "• transcribe — convert speech to text in the SAME language as the audio.\n"
-            "• translate — translate the speech to ENGLISH text.\n\n"
-            "Whisper only translates TO English, not from English to other languages."
-        )
-        layout.addWidget(task_label, row, 0)
-        self._task_group = QButtonGroup(self)
-        self._task_transcribe = QRadioButton("transcribe")
-        self._task_transcribe.setToolTip("Transcribe speech to text in the original language.")
-        self._task_translate = QRadioButton("translate → English")
-        self._task_translate.setToolTip(
-            "Translate speech to English text.\n"
-            "The SOURCE language is auto-detected (or use the Language selector below).\n"
-            "The OUTPUT is always English."
-        )
-        self._task_transcribe.setChecked(True)
-        self._task_group.addButton(self._task_transcribe)
-        self._task_group.addButton(self._task_translate)
-        task_row = QHBoxLayout()
-        task_row.addWidget(self._task_transcribe)
-        task_row.addWidget(self._task_translate)
-        task_row.addStretch()
-        layout.addLayout(task_row, row, 1)
-        row += 1
-
-        # Beam size
-        beam_label = QLabel("Beam size:")
-        beam_label.setToolTip(
-            "Number of beams for beam search.\n"
-            "• 1 = greedy (fastest, default)\n"
-            "• Higher = better quality but slower\n"
-            "Range: 1–10"
-        )
-        layout.addWidget(beam_label, row, 0)
-        self._beam_spin = QSpinBox()
-        self._beam_spin.setRange(1, 10)
-        self._beam_spin.setValue(1)
-        self._beam_spin.setToolTip(beam_label.toolTip())
-        layout.addWidget(self._beam_spin, row, 1)
-        row += 1
-
-        # Temperature
-        temp_label = QLabel("Temperature:")
-        temp_label.setToolTip(
-            "Temperature fallback ladder (comma-separated).\n"
-            "Whisper tries the first temperature; if the result has low confidence,\n"
-            "it retries with the next higher temperature.\n"
-            "• 0.0 = deterministic (best for clean audio)\n"
-            "• 1.0 = most random (best for noisy/unusual audio)\n"
-            "Default: 0.0,0.2,0.4,0.6,0.8,1.0"
-        )
-        layout.addWidget(temp_label, row, 0)
-        self._temp_edit = QLineEdit()
-        self._temp_edit.setPlaceholderText("0.0,0.2,0.4,0.6,0.8,1.0")
-        self._temp_edit.setToolTip(temp_label.toolTip())
-        layout.addWidget(self._temp_edit, row, 1)
-        row += 1
-
-        # Chunk length
-        chunk_label = QLabel("Chunk length (s):")
-        chunk_label.setToolTip(
-            "Length of audio chunks in seconds for long-form transcription.\n"
-            "• 30 = optimal for Whisper (its receptive field is 30s)\n"
-            "• Smaller = more boundary artifacts; Larger = more memory\n"
-            "Range: 10–60"
-        )
-        layout.addWidget(chunk_label, row, 0)
-        self._chunk_spin = QSpinBox()
-        self._chunk_spin.setRange(10, 60)
-        self._chunk_spin.setValue(30)
-        self._chunk_spin.setToolTip(chunk_label.toolTip())
-        layout.addWidget(self._chunk_spin, row, 1)
-        row += 1
-
-        # Batch size
-        batch_label = QLabel("Batch size:")
-        batch_label.setToolTip(
-            "Number of chunks processed in parallel.\n"
-            "• 1 = sequential (safest, default)\n"
-            "• Higher = faster but uses more VRAM\n"
-            "Range: 1–32"
-        )
-        layout.addWidget(batch_label, row, 0)
-        self._batch_spin = QSpinBox()
-        self._batch_spin.setRange(1, 32)
-        self._batch_spin.setValue(1)
-        self._batch_spin.setToolTip(batch_label.toolTip())
-        layout.addWidget(self._batch_spin, row, 1)
-        row += 1
-
-        # Word timestamps
-        word_ts_label = QLabel("Word timestamps:")
-        word_ts_label.setToolTip(
-            "When enabled, Whisper returns word-level timestamps.\n"
-            "When disabled, returns sentence-level timestamps (default).\n\n"
-            "Word timestamps are more granular but slightly less accurate."
-        )
-        layout.addWidget(word_ts_label, row, 0)
-        self._word_ts_check = QCheckBox("Enable word-level timestamps")
-        self._word_ts_check.setToolTip(word_ts_label.toolTip())
-        layout.addWidget(self._word_ts_check, row, 1)
-        row += 1
-
-        # Condition on previous tokens
-        cond_label = QLabel("Condition on prev tokens:")
-        cond_label.setToolTip(
-            "Use the previous text as context for the next part.\n"
-            "Without it, whole sentences can be missing from long recordings.\n"
-            "Slightly slower. Default: on."
-        )
-        layout.addWidget(cond_label, row, 0)
-        self._cond_check = QCheckBox("Enable")
-        self._cond_check.setToolTip(cond_label.toolTip())
-        layout.addWidget(self._cond_check, row, 1)
-        row += 1
-
-        # Compression ratio threshold
-        comp_label = QLabel("Compression ratio:")
-        comp_label.setToolTip(
-            "If the zlib compression ratio of the output exceeds this threshold,\n"
-            "Whisper retries with a higher temperature (hallucination prevention).\n"
-            "• 2.4 = default (normal speech stays below it)\n"
-            "• Lower = more aggressive retry\n"
-            "Range: 1.0–10.0"
-        )
-        layout.addWidget(comp_label, row, 0)
-        self._comp_spin = QDoubleSpinBox()
-        self._comp_spin.setRange(1.0, 10.0)
-        self._comp_spin.setSingleStep(0.05)
-        self._comp_spin.setValue(2.4)
-        self._comp_spin.setToolTip(comp_label.toolTip())
-        layout.addWidget(self._comp_spin, row, 1)
-        row += 1
-
-        # No speech threshold
-        ns_label = QLabel("No speech threshold:")
-        ns_label.setToolTip(
-            "If the probability of speech in a chunk is below this threshold,\n"
-            "Whisper outputs nothing for that chunk (silence filtering).\n"
-            "• 0.6 = default\n"
-            "• Higher = more silence detected\n"
-            "Range: 0.0–1.0"
-        )
-        layout.addWidget(ns_label, row, 0)
-        self._ns_spin = QDoubleSpinBox()
-        self._ns_spin.setRange(0.0, 1.0)
-        self._ns_spin.setSingleStep(0.05)
-        self._ns_spin.setValue(0.6)
-        self._ns_spin.setToolTip(ns_label.toolTip())
-        layout.addWidget(self._ns_spin, row, 1)
-        row += 1
-
-        # Logprob threshold
-        lp_label = QLabel("Logprob threshold:")
-        lp_label.setToolTip(
-            "If the average log-probability of the output is below this threshold,\n"
-            "Whisper retries with a higher temperature.\n"
-            "• -1.0 = default\n"
-            "• Higher (closer to 0) = more aggressive retry\n"
-            "Range: -5.0 to 0.0"
-        )
-        layout.addWidget(lp_label, row, 0)
-        self._lp_spin = QDoubleSpinBox()
-        self._lp_spin.setRange(-5.0, 0.0)
-        self._lp_spin.setSingleStep(0.1)
-        self._lp_spin.setValue(-1.0)
-        self._lp_spin.setToolTip(lp_label.toolTip())
-        layout.addWidget(self._lp_spin, row, 1)
-        row += 1
-
-        # Max new tokens
-        maxtok_label = QLabel("Max new tokens:")
-        maxtok_label.setToolTip(
-            "Maximum tokens generated per audio chunk.\n"
-            "Whisper's HARD limit is 448 TOTAL tokens (prompt + generated).\n"
-            "The prompt (special tokens + hotwords + prev-token context) takes\n"
-            "30–150 tokens, so a high value here can exceed the limit.\n"
-            "• 224 = safe default (leaves 224 for the prompt)\n"
-            "• Higher = allows longer segments but may hit the 448 limit\n"
-            "  (the engine auto-retries without the limit if this happens)\n"
-            "Range: 64–400"
-        )
-        layout.addWidget(maxtok_label, row, 0)
-        self._maxtok_spin = QSpinBox()
-        self._maxtok_spin.setRange(64, 400)
-        self._maxtok_spin.setValue(224)
-        self._maxtok_spin.setToolTip(maxtok_label.toolTip())
-        layout.addWidget(self._maxtok_spin, row, 1)
-        row += 1
-
-        layout.setColumnStretch(1, 1)
-        # Hidden by default — only shown for Whisper modes.
-        self._whisper_group.setVisible(False)
-        self._whisper_group.setMaximumHeight(0)
-        # V2.4 (Issue 3 — Fix-CW-Speakers-UI-Quality): do NOT add the group
-        # to self._container_layout here. The caller (__init__) now places
-        # self._options_group and self._whisper_group side by side in a
-        # QHBoxLayout to save vertical space. self._whisper_group is already
-        # stored as an instance attribute above, so the caller can pick it
-        # up directly.
-
-        # Lock all spinboxes by default (prevent accidental scroll edits).
-        self._set_advanced_editable(False)
-
-    def _set_advanced_editable(self, editable: bool) -> None:
-        """Enable or disable all advanced option spinboxes/edits."""
-        widgets = [
-            self._beam_spin, self._temp_edit, self._chunk_spin,
-            self._batch_spin, self._word_ts_check, self._cond_check,
-            self._comp_spin, self._ns_spin, self._lp_spin, self._maxtok_spin,
-            self._task_transcribe, self._task_translate,
-        ]
-        for w in widgets:
-            w.setEnabled(editable)
-            if hasattr(w, 'setFocusPolicy'):
-                if editable:
-                    w.setFocusPolicy(Qt.StrongFocus)
-                else:
-                    w.setFocusPolicy(Qt.NoFocus)
-
-    @Slot(bool)
-    def _on_edit_toggle(self, checked: bool) -> None:
-        if checked:
-            self._edit_toggle.setText("Editable")
-        else:
-            self._edit_toggle.setText("Locked")
-        self._set_advanced_editable(checked)
-
-    @Slot()
-    def _reset_whisper_defaults(self) -> None:
-        """Reset all Whisper advanced options to their default values."""
-        self._task_transcribe.setChecked(True)
-        self._task_translate.setChecked(False)
-        self._beam_spin.setValue(1)
-        self._temp_edit.setText("0.0,0.2,0.4,0.6,0.8,1.0")
-        self._chunk_spin.setValue(30)
-        self._batch_spin.setValue(1)
-        self._word_ts_check.setChecked(False)
-        self._cond_check.setChecked(True)
-        self._comp_spin.setValue(2.4)
-        self._ns_spin.setValue(0.6)
-        self._lp_spin.setValue(-1.0)
-        self._maxtok_spin.setValue(224)
-        self.log("Whisper advanced options reset to defaults.")
-
-    def _collect_whisper_settings(self) -> dict:
-        return {
-            "default_task": "translate" if self._task_translate.isChecked() else "transcribe",
-            "default_beam_size": self._beam_spin.value(),
-            "default_temperature": self._temp_edit.text().strip()
-            or "0.0,0.2,0.4,0.6,0.8,1.0",
-            "default_chunk_length_s": self._chunk_spin.value(),
-            "default_batch_size": self._batch_spin.value(),
-            "default_word_timestamps": self._word_ts_check.isChecked(),
-            "default_condition_on_prev_tokens": self._cond_check.isChecked(),
-            "default_compression_ratio_threshold": self._comp_spin.value(),
-            "default_no_speech_threshold": self._ns_spin.value(),
-            "default_logprob_threshold": self._lp_spin.value(),
-            "default_max_new_tokens": self._maxtok_spin.value(),
-        }
-
-    def _load_whisper_settings(self) -> None:
-        s = self.ctx.settings
-        task = s.get("default_task", "transcribe")
-        if task == "translate":
-            self._task_translate.setChecked(True)
-        else:
-            self._task_transcribe.setChecked(True)
-        self._beam_spin.setValue(int(s.get("default_beam_size", 1)))
-        self._temp_edit.setText(s.get("default_temperature", "0.0,0.2,0.4,0.6,0.8,1.0"))
-        self._chunk_spin.setValue(int(s.get("default_chunk_length_s", 30)))
-        self._batch_spin.setValue(int(s.get("default_batch_size", 1)))
-        self._word_ts_check.setChecked(bool(s.get("default_word_timestamps", False)))
-        self._cond_check.setChecked(bool(s.get("default_condition_on_prev_tokens", True)))
-        self._comp_spin.setValue(float(s.get("default_compression_ratio_threshold", 2.4)))
-        self._ns_spin.setValue(float(s.get("default_no_speech_threshold", 0.6)))
-        self._lp_spin.setValue(float(s.get("default_logprob_threshold", -1.0)))
-        # Clamp max_new_tokens to 224 — the old default was 400/448 which
-        # exceeds Whisper's 448-token limit when combined with the prompt.
-        # The retry fallback handles it, but clamping avoids the unnecessary
-        # retry + warning log on every transcription.
-        saved_maxtok = int(s.get("default_max_new_tokens", 224))
-        self._maxtok_spin.setValue(min(saved_maxtok, 224))
-
-    def _save_whisper_settings(self) -> None:
-        for k, v in self._collect_whisper_settings().items():
-            self.ctx.settings.set(k, v)
 
     # ============================================================ ACTIONS
     def _build_action_bar(self) -> None:
@@ -1400,19 +694,8 @@ class TranscriptionPage(BasePage):
             self.log("No files to transcribe.")
             return
 
-        # Persist the Whisper advanced-option panel on every run.
-        self._save_whisper_settings()
-
-        # V2.2 (ModularASR-Registry-Capabilities): persist the selected ASR
-        # engine so it's restored on the next app launch. Done BEFORE
-        # constructing the PipelineWorker so the worker uses the persisted
-        # value (it reads from self._engine_combo directly below).
-        try:
-            self.ctx.settings.set(
-                "asr_engine_id", self._engine_combo.currentData(),
-            )
-        except Exception:
-            pass
+        task = "translate" if self._translate_check.isChecked() else "transcribe"
+        self.ctx.settings.set("default_task", task)
 
         # Collect files from the queue.
         # Finished files are skipped, unless everything is finished: then
@@ -1428,58 +711,7 @@ class TranscriptionPage(BasePage):
             return
 
         lang_code = self._lang_combo.currentData() or "auto"
-        hotwords = self._hotwords_edit.text().strip()
         mode_key = self._selected_mode
-        # V2.2: read the selected ASR engine_id from the registry-populated
-        # combo. Falls back to "faster_whisper" if the combo is empty.
-        engine_id = self._engine_combo.currentData() or "faster_whisper"
-
-        # Whisper + Diarization is the only mode (MOSS was removed in V2.1).
-        # The advanced_options dict is always the Whisper one — the engine
-        # simply reads the keys it cares about. Even if a legacy saved
-        # `transcription_mode` value (e.g. "moss_e2e" or "whisper_only") was
-        # restored, _restore_mode_from_settings normalizes it back to
-        # DEFAULT_MODE ("whisper_diarization"), so this branch is always
-        # taken at runtime.
-        ws = self._collect_whisper_settings()
-        advanced_options = {
-            "task": ws.get("default_task", "transcribe"),
-            "beam_size": ws.get("default_beam_size", 1),
-            "temperature": ws.get("default_temperature", "0.0,0.2,0.4,0.6,0.8,1.0"),
-            "chunk_length_s": ws.get("default_chunk_length_s", 30),
-            "batch_size": ws.get("default_batch_size", 1),
-            # word_timestamps is forced True — M2 word-level speaker
-            # assignment REQUIRES word timestamps, regardless of the UI
-            # checkbox state.
-            "word_timestamps": True,
-            "condition_on_prev_tokens": ws.get("default_condition_on_prev_tokens", True),
-            "compression_ratio_threshold": ws.get("default_compression_ratio_threshold", 2.4),
-            "no_speech_threshold": ws.get("default_no_speech_threshold", 0.6),
-            "logprob_threshold": ws.get("default_logprob_threshold", -1.0),
-            "max_new_tokens": ws.get("default_max_new_tokens", 224),
-        }
-
-        # V2.3 (CrisperWhisper-Integration-UI): forward the verbatim/intended
-        # mode ONLY when CrisperWhisper is the selected engine. The combo is
-        # hidden for faster-whisper (no mode concept) so currentData() would
-        # still return "verbatim" by default — we skip setting it to keep
-        # the advanced_options dict minimal for non-CrisperWhisper engines.
-        # The PipelineWorker reads this and sets AsrOptions.crisperwhisper_mode;
-        # the CrisperWhisper engine then reads it via getattr().
-        if engine_id == "crisper_whisper":
-            advanced_options["crisperwhisper_mode"] = (
-                self._mode_combo.currentData() or "verbatim"
-            )
-            # V2.4 (Issue 4 — Fix-CW-Speakers-UI-Quality): forward the model
-            # size label. The PipelineWorker passes it to EnginePool.get_asr(
-            # model_size=...) which calls CrisperWhisperAsrEngine.set_model_size()
-            # BEFORE load() — so the right HF repo (Large / Turbo / Medium /
-            # Small) is fetched. Falls back to "large" if the combo is somehow
-            # empty (defensive — the combo always has items).
-            advanced_options["crisperwhisper_model_size"] = (
-                self._cw_size_combo.currentData() or "large"
-            )
-
         # Build the pipeline worker — mode drives the engine selection.
         # Pass speaker bounds if set (helps Pyannote detect more speakers)
         min_sp = self._min_speakers_spin.value() if self._min_speakers_spin.value() > 0 else None
@@ -1488,11 +720,9 @@ class TranscriptionPage(BasePage):
             files,
             language=lang_code,
             mode=mode_key,
-            hotwords=hotwords,
             min_speakers=min_sp,
             max_speakers=max_sp,
-            engine_id=engine_id,
-            advanced_options=advanced_options,
+            advanced_options={"task": task},
         )
         self._pipeline_worker.progress.connect(self._on_pipeline_progress)
         self._pipeline_worker.status.connect(self._on_pipeline_status)
@@ -2392,7 +1622,6 @@ class TranscriptionPage(BasePage):
     # ============================================================ Refresh
     def refresh(self) -> None:
         self._populate_language_combo()
-        self._refresh_mode_visibility()
         self._update_action_state()
 
     # ============================================================ Styling

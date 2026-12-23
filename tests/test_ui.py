@@ -198,3 +198,23 @@ def test_clearing_the_model_folder_restores_the_default(window, tmp_path, monkey
     assert hd.get_models_dir() == tmp_path
     page._apply_models_dir(QLineEdit(""))
     assert hd.get_models_dir() == default
+
+
+def test_translation_choice_reaches_the_engine(window, monkeypatch, tmp_path):
+    from vibevoice.ui.pages import transcription_page as tp
+    page, tasks = window._pages["transcription"], []
+    monkeypatch.setattr(tp.PipelineWorker, "start", lambda self: tasks.append(self._advanced_options))
+    (tmp_path / "y.mp3").write_bytes(b"")
+    page._clear_queue()
+    page._add_files([str(tmp_path / "y.mp3")])
+    for on in (True, False):
+        page._translate_check.setChecked(on)
+        page._on_start_clicked()
+        page._on_pipeline_all_done()
+    assert tasks == [{"task": "translate"}, {"task": "transcribe"}]
+
+
+def test_offered_languages_are_those_of_the_model():
+    from vibevoice.asr.engines.canary.engine import LANGUAGES
+    from vibevoice.ui.pages.transcription_page import LANGUAGE_CODES
+    assert set(LANGUAGE_CODES) == {"auto", *LANGUAGES}

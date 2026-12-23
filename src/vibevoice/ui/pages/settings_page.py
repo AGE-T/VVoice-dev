@@ -12,10 +12,7 @@ Sections (per the spec):
   3. Model / Language     — default model, default language
   4. GPU Preference       — device preference, CPU fallback toggle
   5. FFmpeg Location      — path or auto-detect
-  6. Whisper Defaults     — task, beam_size, temperature, chunk_length,
-                            batch_size, word_timestamps, condition_on_prev,
-                            compression_ratio_threshold, no_speech_threshold,
-                            logprob_threshold, max_new_tokens
+  6. Transcription        — task
   7. Export Defaults      — default export format
   8. Updates / Privacy    — auto-updates, telemetry
   9. Danger Zone          — reset to defaults
@@ -29,7 +26,7 @@ from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QScrollArea, QFrame, QGroupBox, QComboBox, QCheckBox, QLineEdit,
-    QSpinBox, QDoubleSpinBox, QFileDialog, QMessageBox,
+    QFileDialog, QMessageBox,
 )
 
 from .base_page import BasePage
@@ -83,7 +80,7 @@ _GPU_PREFERENCES = [
     ("cpu",    "CPU only (slow — not recommended)"),
 ]
 
-_WHISPER_TASKS = [
+_TASKS = [
     ("transcribe", "Transcribe (same language)"),
     ("translate",  "Translate to English"),
 ]
@@ -276,7 +273,7 @@ class SettingsPage(BasePage):
         cl.addWidget(self._build_model_lang_group())
         cl.addWidget(self._build_gpu_group())
         cl.addWidget(self._build_ffmpeg_group())
-        cl.addWidget(self._build_whisper_group())
+        cl.addWidget(self._build_transcription_group())
         cl.addWidget(self._build_export_group())
         cl.addWidget(self._build_updates_group())
         cl.addWidget(self._build_danger_group())
@@ -342,7 +339,7 @@ class SettingsPage(BasePage):
             hint="Where downloaded ASR models are stored. Move to a larger drive if needed.",
             pick_dir=True,
             extra_buttons=[("Open", self._open_models_dir),
-                           ("Apply & Restart", self._apply_models_dir)],
+                           ("Apply && Restart", self._apply_models_dir)],
         ))
 
         # Export location.
@@ -457,7 +454,7 @@ class SettingsPage(BasePage):
         v.setSpacing(8)
 
         # --- Save audio recording ---
-        save_audio_check = QCheckBox("Save audio recording after Stop & Save")
+        save_audio_check = QCheckBox("Save audio recording after Stop && Save")
         save_audio_check.setChecked(True)
         save_audio_check.setToolTip(
             "When enabled, the recorded audio is saved as a WAV file after\n"
@@ -624,8 +621,8 @@ class SettingsPage(BasePage):
         self._controls["ffmpeg_location"] = edit
         return gb
 
-    def _build_whisper_group(self) -> QGroupBox:
-        gb = QGroupBox("Whisper / Transcription Defaults")
+    def _build_transcription_group(self) -> QGroupBox:
+        gb = QGroupBox("Transcription Defaults")
         grid = QGridLayout(gb)
         grid.setHorizontalSpacing(16)
         grid.setVerticalSpacing(8)
@@ -634,7 +631,7 @@ class SettingsPage(BasePage):
 
         # Task.
         self._task_combo = QComboBox()
-        for k, label in _WHISPER_TASKS:
+        for k, label in _TASKS:
             self._task_combo.addItem(label, k)
         self._task_combo.currentIndexChanged.connect(
             lambda i: self._save_combo("default_task", self._task_combo)
@@ -642,120 +639,7 @@ class SettingsPage(BasePage):
         l, w, _ = _row("Task", self._task_combo)
         grid.addWidget(l, row, 0); grid.addWidget(w, row, 1); row += 1
 
-        # Beam size.
-        self._beam_spin = QSpinBox()
-        self._beam_spin.setRange(1, 10)
-        self._beam_spin.valueChanged.connect(
-            lambda v: self._save("default_beam_size", v)
-        )
-        l, w, _ = _row("Beam Size", self._beam_spin)
-        grid.addWidget(l, row, 0); grid.addWidget(w, row, 1); row += 1
-        grid.addWidget(_h("Number of beams for beam search (1 = greedy)."), row, 1); row += 1
-
-        # Temperature.
-        self._temp_edit = QLineEdit()
-        self._temp_edit.setPlaceholderText("0.0,0.2,0.4,0.6,0.8,1.0")
-        self._temp_edit.editingFinished.connect(
-            lambda: self._save("default_temperature", self._temp_edit.text())
-        )
-        l, w, _ = _row("Temperature", self._temp_edit)
-        grid.addWidget(l, row, 0); grid.addWidget(w, row, 1); row += 1
-        grid.addWidget(_h("Comma-separated fallback temperatures for Whisper."), row, 1); row += 1
-
-        # Chunk length (seconds).
-        self._chunk_spin = QSpinBox()
-        self._chunk_spin.setRange(1, 120)
-        self._chunk_spin.setSuffix(" s")
-        self._chunk_spin.valueChanged.connect(
-            lambda v: self._save("default_chunk_length_s", v)
-        )
-        l, w, _ = _row("Chunk Length", self._chunk_spin)
-        grid.addWidget(l, row, 0); grid.addWidget(w, row, 1); row += 1
-
-        # Batch size.
-        self._batch_spin = QSpinBox()
-        self._batch_spin.setRange(1, 64)
-        self._batch_spin.valueChanged.connect(
-            lambda v: self._save("default_batch_size", v)
-        )
-        l, w, _ = _row("Batch Size", self._batch_spin)
-        grid.addWidget(l, row, 0); grid.addWidget(w, row, 1); row += 1
-
-        # Word timestamps.
-        self._word_ts_check = QCheckBox("Enable word-level timestamps")
-        self._word_ts_check.toggled.connect(
-            lambda v: self._save("default_word_timestamps", v)
-        )
-        grid.addWidget(self._word_ts_check, row, 0, 1, 2); row += 1
-
-        # Condition on previous tokens.
-        self._cond_prev_check = QCheckBox(
-            "Use the previous text as context (off: sentences may be skipped)"
-        )
-        self._cond_prev_check.toggled.connect(
-            lambda v: self._save("default_condition_on_prev_tokens", v)
-        )
-        grid.addWidget(self._cond_prev_check, row, 0, 1, 2); row += 1
-
-        # Compression ratio threshold.
-        self._comp_ratio_spin = QDoubleSpinBox()
-        self._comp_ratio_spin.setRange(1.0, 10.0)
-        self._comp_ratio_spin.setSingleStep(0.05)
-        self._comp_ratio_spin.setDecimals(2)
-        self._comp_ratio_spin.valueChanged.connect(
-            lambda v: self._save("default_compression_ratio_threshold", v)
-        )
-        l, w, _ = _row("Compression Ratio Threshold", self._comp_ratio_spin)
-        grid.addWidget(l, row, 0); grid.addWidget(w, row, 1); row += 1
-        grid.addWidget(_h("Segments with a higher ratio are marked as failed."), row, 1); row += 1
-
-        # No speech threshold.
-        self._no_speech_spin = QDoubleSpinBox()
-        self._no_speech_spin.setRange(0.0, 1.0)
-        self._no_speech_spin.setSingleStep(0.05)
-        self._no_speech_spin.setDecimals(2)
-        self._no_speech_spin.valueChanged.connect(
-            lambda v: self._save("default_no_speech_threshold", v)
-        )
-        l, w, _ = _row("No Speech Threshold", self._no_speech_spin)
-        grid.addWidget(l, row, 0); grid.addWidget(w, row, 1); row += 1
-        grid.addWidget(_h("Probability above which a segment is considered silent."), row, 1); row += 1
-
-        # Logprob threshold.
-        self._logprob_spin = QDoubleSpinBox()
-        self._logprob_spin.setRange(-10.0, 0.0)
-        self._logprob_spin.setSingleStep(0.1)
-        self._logprob_spin.setDecimals(2)
-        self._logprob_spin.valueChanged.connect(
-            lambda v: self._save("default_logprob_threshold", v)
-        )
-        l, w, _ = _row("Logprob Threshold", self._logprob_spin)
-        grid.addWidget(l, row, 0); grid.addWidget(w, row, 1); row += 1
-        grid.addWidget(_h("Segments with average logprob below this are marked failed."), row, 1); row += 1
-
-        # Max new tokens.
-        self._max_tokens_spin = QSpinBox()
-        self._max_tokens_spin.setRange(64, 4096)
-        self._max_tokens_spin.valueChanged.connect(
-            lambda v: self._save("default_max_new_tokens", v)
-        )
-        l, w, _ = _row("Max New Tokens", self._max_tokens_spin)
-        grid.addWidget(l, row, 0); grid.addWidget(w, row, 1); row += 1
-        grid.addWidget(_h("Maximum number of new tokens generated per segment."), row, 1); row += 1
-
-        self._controls.update({
-            "default_task": self._task_combo,
-            "default_beam_size": self._beam_spin,
-            "default_temperature": self._temp_edit,
-            "default_chunk_length_s": self._chunk_spin,
-            "default_batch_size": self._batch_spin,
-            "default_word_timestamps": self._word_ts_check,
-            "default_condition_on_prev_tokens": self._cond_prev_check,
-            "default_compression_ratio_threshold": self._comp_ratio_spin,
-            "default_no_speech_threshold": self._no_speech_spin,
-            "default_logprob_threshold": self._logprob_spin,
-            "default_max_new_tokens": self._max_tokens_spin,
-        })
+        self._controls["default_task"] = self._task_combo
         return gb
 
     def _build_export_group(self) -> QGroupBox:
@@ -860,23 +744,7 @@ class SettingsPage(BasePage):
         self._controls["model_cache_location"].setText(str(s.get("model_cache_location", "") or ""))
         self._controls["export_location"].setText(str(s.get("export_location", "") or ""))
         self._controls["ffmpeg_location"].setText(str(s.get("ffmpeg_location", "") or ""))
-        self._controls["default_temperature"].setText(
-            str(s.get("default_temperature", "0.0,0.2,0.4,0.6,0.8,1.0"))
-        )
-
-        # Spin boxes.
-        self._beam_spin.setValue(int(s.get("default_beam_size", 1) or 1))
-        self._chunk_spin.setValue(int(s.get("default_chunk_length_s", 30) or 30))
-        self._batch_spin.setValue(int(s.get("default_batch_size", 1) or 1))
-        self._max_tokens_spin.setValue(min(int(s.get("default_max_new_tokens", 448) or 448), 224))
-
-        self._comp_ratio_spin.setValue(float(s.get("default_compression_ratio_threshold", 2.4) or 2.4))
-        self._no_speech_spin.setValue(float(s.get("default_no_speech_threshold", 0.6) or 0.6))
-        self._logprob_spin.setValue(float(s.get("default_logprob_threshold", -1.0) or -1.0))
-
         # Checkboxes.
-        self._word_ts_check.setChecked(bool(s.get("default_word_timestamps", False)))
-        self._cond_prev_check.setChecked(bool(s.get("default_condition_on_prev_tokens", True)))
         self._cpu_fallback_check.setChecked(bool(s.get("cpu_fallback", False)))
         self._auto_updates_check.setChecked(bool(s.get("auto_updates", False)))
         self._telemetry_check.setChecked(bool(s.get("telemetry", False)))

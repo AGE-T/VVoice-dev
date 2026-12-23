@@ -1,41 +1,5 @@
-"""
-VibeVoice Studio — Diagnostics Page (Pipeline Health Checks)
-
-Native PySide6 page that mirrors the pipeline-based architecture.
-
-Layout
-------
-1. Page header — "Diagnostics" / "System health and pipeline verification."
-2. Top bar — "Re-run checks" + "Export Report" buttons + overall status badge.
-3. 🔧  PIPELINE HEALTH CHECKS — 3-column grid of check cards (OK / FAIL / WARN):
-        - PyTorch + CUDA available
-        - PySide6 + QtSvg available
-        - Silero VAD loadable (torch.hub)
-        - faster-whisper (CTranslate2) loadable
-        - CrisperWhisper installed (optional alt ASR engine — V2.3)
-        - Pyannote.audio installed + HF token valid
-        - FFmpeg available (for video audio extraction)
-        - sounddevice available (for Live mode microphone)
-
-    Since V2.1 (RemoveMOSS-Complete) the app has exactly ONE transcription
-    chain (the legacy `whisper_only`, `moss_e2e` modes + wav2vec2 alignment
-    stage were all removed). Since V2.3 (CrisperWhisper-Engine) the user can
-    opt into a second ASR engine:
-      1. Whisper + Diarization chain (default):  Silero VAD -> faster-whisper
-         (CT2 Whisper Large V3 Turbo) -> Pyannote 3.1 (diarization)
-      2. CrisperWhisper chain (optional, user-selected):  Silero VAD ->
-         CrisperWhisper 2.0 (verbatim/intended modes) -> Pyannote 3.1.
-         The CrisperWhisper package is OPTIONAL — if it is not installed,
-         the check shows a warning (NOT an error) because faster-whisper
-         remains the primary engine.
-4. 💾  MODEL CACHE — cache directory + total size + cached-model count.
-5. 💿  DISK USAGE — system drive + cache drive with 6px progress bars.
-6. 🖥️  GPU DETAILS — GPU name, driver, CUDA version, compute capability,
-                       VRAM with progress bar.
-7. 📋  DETAILED LOG — QTextEdit (monospace, dark) showing timestamped entries.
-
-All pipeline health checks run on a background QThread so the UI never freezes.
-Per-check results stream back via Qt signals as they complete.
+"""Diagnostics page: are the packages, the graphics card, the models and the
+other tools in order? The checks run on a worker thread.
 """
 from __future__ import annotations
 
@@ -140,8 +104,7 @@ class _DiagnosticsWorker(QObject):
             ("PySide6",             self._check_pyside6),
             ("QtSvg",               self._check_qtsvg),
             ("Silero VAD",          self._check_silero_vad),
-            ("faster-whisper (CT2)", self._check_whisper),
-            ("CrisperWhisper",      self._check_crisper_whisper),
+            ("Canary",              self._check_canary),
             ("Pyannote + HF Token", self._check_pyannote),
             ("FFmpeg",              self._check_ffmpeg),
             ("sounddevice",         self._check_sounddevice),
@@ -335,77 +298,22 @@ class _DiagnosticsWorker(QObject):
             "warning",
         )
 
-    def _check_whisper(self) -> _CheckResult:
-        """Verify faster-whisper (CTranslate2) is installed.
-
-        M3 migration: the legacy `transformers`-based WhisperAsrEngine was
-        replaced by FasterWhisperAsrEngine (CTranslate2 backend). faster-whisper
-        provides word timestamps natively, so the wav2vec2 alignment stage was
-        removed in the same migration.
-        """
+    def _check_canary(self) -> _CheckResult:
+        """The library knows the model, and its files are on this computer."""
+        from ...asr.engines.canary.engine import MODEL_ID
+        from ...downloaders.huggingface_downloader import get_model_path
+        version = self._pkg_version("transformers")
         try:
-            import faster_whisper  # type: ignore
-            fw_v = getattr(faster_whisper, "__version__", "installed")
+            from transformers import CanaryForConditionalGeneration  # noqa: F401
         except ImportError:
-            fw_v = None
-        try:
-            import ctranslate2  # type: ignore
-            ct_v = getattr(ctranslate2, "__version__", "installed")
-        except ImportError:
-            ct_v = None
-
-        if fw_v and ct_v:
-            cuda_count = 0
-            try:
-                cuda_count = ctranslate2.get_cuda_device_count()
-            except Exception:
-                pass
-            detail = (
-                f"CUDA devices: {cuda_count}" if cuda_count > 0
-                else "CPU only (no CUDA)"
-            )
-            return _CheckResult(
-                "faster-whisper (CT2)", True,
-                f"faster_whisper={fw_v}, ctranslate2={ct_v}",
-                detail, "info" if cuda_count > 0 else "warning",
-            )
-        else:
-            missing = []
-            if not fw_v:
-                missing.append("faster_whisper")
-            if not ct_v:
-                missing.append("ctranslate2")
-            return _CheckResult(
-                "faster-whisper (CT2)", False, "",
-                f"Missing: {', '.join(missing)}. "
-                f"Install: pip install faster-whisper",
-                "error",
-            )
-
-    def _check_crisper_whisper(self) -> _CheckResult:
-        """Verify the crisperwhisper package is installed (optional engine).
-
-        V2.3 (CrisperWhisper-Engine): CrisperWhisper is an OPTIONAL alternative
-        ASR engine. faster-whisper remains the primary engine — so this check
-        is a WARNING (not ERROR) when the package is missing. The user can
-        install it any time with `pip install crisperwhisper[transformers]`
-        (transformers backend is Windows-compatible; do NOT use [ct2] because
-        it conflicts with faster-whisper's ctranslate2 fork).
-        """
-        try:
-            import crisperwhisper  # noqa
-            v = getattr(crisperwhisper, "__version__", "installed")
-            return _CheckResult(
-                "CrisperWhisper", True, v,
-                "CrisperWhisper engine available.", "info",
-            )
-        except ImportError:
-            return _CheckResult(
-                "CrisperWhisper", False, "",
-                "CrisperWhisper engine not installed. Install with: "
-                "pip install crisperwhisper[transformers]",
-                "warning",  # warning, not error — faster-whisper still works
-            )
+            return _CheckResult("Canary", False, version or "",
+                                "transformers 5.27 or newer is needed. Start the app with run.bat.",
+                                "error")
+        if not (get_model_path(MODEL_ID) / "model.safetensors").is_file():
+            return _CheckResult("Canary", False, f"transformers={version}",
+                                "The model (3.9 GB) is downloaded at the first transcription, "
+                                "or on the Downloads page.", "warning")
+        return _CheckResult("Canary", True, f"transformers={version}", "Model downloaded", "info")
 
     def _check_pyannote(self) -> _CheckResult:
         """Verify pyannote.audio is installed AND an HF token is set."""
@@ -752,8 +660,7 @@ class DiagnosticsPage(BasePage):
         return [
             "Python", "PyTorch", "CUDA", "GPU",
             "PySide6", "QtSvg",
-            "Silero VAD", "faster-whisper (CT2)",
-            "CrisperWhisper",
+            "Silero VAD", "Canary",
             "Pyannote + HF Token", "FFmpeg", "sounddevice",
         ]
 

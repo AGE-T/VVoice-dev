@@ -1,49 +1,5 @@
-"""
-VibeVoice Studio — Pipeline & Models Page
-
-Native PySide6 page that mirrors the pipeline-based speech studio architecture:
-
-    VAD -> ASR -> Speaker -> Transcript Builder -> Export
-
-(The standalone wav2vec2 Alignment stage was removed in the M3 migration —
-faster-whisper now provides word timestamps natively. The pipeline overview
-card still renders an "Alignment" stage tile for backwards-compat with the
-5-stage visual, but the underlying engine is a pass-through no-op.)
-
-Layout
-------
-1. Page header — "Pipeline & Models" / "Manage ASR models and pipeline engines"
-2. Pipeline Overview — horizontal 5-stage flow:
-        VAD (Silero) -> ASR (Whisper Turbo) -> Alignment (pass-through)
-        -> Speaker (Pyannote) -> Export (multi-format)
-   Each stage is a small card with: stage name, engine name, status badge
-   (available / requires HF token / etc.)
-3. ASR Models section — grid of ASR model cards (since V2.1 there is exactly
-   ONE registered model — Whisper Large V3 Turbo):
-        name (13px bold) + status badge + description (10px muted)
-        + badges row (quantization, size, GPU, Diarization/Hotwords/Translate/Word TS).
-        Click -> selects as the active model + opens detail panel below.
-4. Detail panel (card) — model name (14px bold) + publisher + license +
-        full description + metadata grid (size, quantization, languages count,
-        recommended VRAM, CUDA support, CPU support) + feature list (OK/MISSING)
-        + action buttons (Load, Unload, Download, Verify, Remove, Open Folder).
-5. Load progress — progress bar + stage label.
-
-All long-running operations (load / download / unload / remove / verify) run on
-a background QThread so the UI never freezes. The page subscribes to the Model
-Manager for state changes and re-renders itself when the active model or its
-lifecycle state changes.
-
-Engine scope (post-cleanup, V2.1):
-  Only `AsrEngineId.WHISPER` is actively used — the registry (`asr/models.py`)
-  registers exactly ONE model (whisper-large-v3-turbo). The other `AsrEngineId`
-  enum members (VIBEVOICE, PARAKEET, CANARY, MOONSHINE, OWSM, ZAI_CLOUD,
-  ARK_ASR, QWEN3_ASR, FUN_ASR) are DEPRECATED — kept in the enum for
-  backwards-compat with code that might still reference them, but no model is
-  registered for them and `_ENGINE_FEATURES` no longer has entries for them.
-  The `AsrEngineId.MOSS` member was removed entirely in V2.1
-  (RemoveMOSS-Complete) — the MOSS engine was deleted because it caused
-  sampling crashes and adapter issues.
+"""Models page: the pipeline at a glance, and loading, downloading and
+removing the speech model.
 """
 from __future__ import annotations
 
@@ -78,24 +34,12 @@ _MUTED = "#8b949e"
 
 
 # ---------------------------------------------------------------------------
-# Feature matrix — derived from the engine id. The registry itself doesn't
-# carry per-feature flags (keeping it small), so we centralise that knowledge
-# here. Adding a new engine = one entry below.
-#
-# Since V2.3 (CrisperWhisper integration) there are TWO registered ASR engines:
-# WHISPER (faster-whisper) and CRISPER_WHISPER. Other AsrEngineId members
-# (VIBEVOICE, PARAKEET, CANARY, MOONSHINE, OWSM, ZAI_CLOUD, ARK_ASR,
-# QWEN3_ASR, FUN_ASR) are DEPRECATED and intentionally omitted here —
-# `_features_for()` falls back to all-False for unknown engines.
+# What the engine can do.
 # ---------------------------------------------------------------------------
 _ENGINE_FEATURES: dict[AsrEngineId, dict[str, bool]] = {
-    AsrEngineId.WHISPER: {
+    AsrEngineId.CANARY: {
         "diarization": False, "hotwords": False, "translate": True,
         "word_timestamps": True,
-    },
-    AsrEngineId.CRISPER_WHISPER: {
-        "diarization": False, "hotwords": False, "translate": False,
-        "word_timestamps": True,  # supervised cross-attention, ~30ms error
     },
 }
 
@@ -128,11 +72,7 @@ def _features_for(meta: AsrModelMeta) -> dict[str, bool]:
 
 
 def _publisher_for(meta: AsrModelMeta) -> str:
-    """Publisher = the HuggingFace namespace (the part before '/').
-
-    The legacy `AsrEngineId.ZAI_CLOUD` special case ("Z.ai" publisher) was
-    removed — no cloud models are registered anymore.
-    """
+    """Publisher = the HuggingFace namespace (the part before '/')."""
     repo = meta.hf_repo_id or ""
     if "/" in repo:
         return repo.split("/", 1)[0]
@@ -140,16 +80,9 @@ def _publisher_for(meta: AsrModelMeta) -> str:
 
 
 def _license_for(meta: AsrModelMeta) -> str:
-    """Best-effort license guess from the engine / repo.
-
-    Since V2.1 only `openai/whisper` (MIT) is registered. The legacy branches
-    for OWSM / MOONSHINE / ZAI_CLOUD / QWEN3_ASR / ARK_ASR / FUN_ASR /
-    VIBEVOICE / MOSS were removed since no model is registered for those
-    engines anymore. Unknown engines fall through to "See repository".
-    """
-    repo = (meta.hf_repo_id or "").lower()
-    if "openai/whisper" in repo:
-        return "MIT"
+    """The licence of the model weights."""
+    if (meta.hf_repo_id or "").startswith("nvidia/canary"):
+        return "CC BY 4.0"
     return "See repository"
 
 
@@ -162,18 +95,11 @@ def _vram_estimate_gb(meta: AsrModelMeta) -> Optional[float]:
 
 
 def _supports_cpu(meta: AsrModelMeta) -> bool:
-    """Whether the model can run on CPU. Cloud + bitsandbytes models cannot."""
-    if meta.engine == AsrEngineId.ZAI_CLOUD:
-        return False
-    if "bitsandbytes" in meta.quantization.lower() or "nf4" in meta.quantization.lower():
-        return False
-    return True
+    """The app runs models on an NVIDIA card only (utils/gpu.py)."""
+    return False
 
 
 def _supports_cuda(meta: AsrModelMeta) -> bool:
-    """Whether the model can run on CUDA. Cloud models don't need CUDA."""
-    if meta.engine == AsrEngineId.ZAI_CLOUD:
-        return False
     return True
 
 
@@ -199,22 +125,15 @@ def _format_size(size_bytes: int) -> str:
 def _status_for(meta: AsrModelMeta) -> Tuple[str, str, str]:
     """Return (badge_text, badge_color, badge_obj_name) for a model card.
 
-    Looks at: availability -> engine (cloud) -> cache state -> active model
+    Looks at: availability -> cache state -> active model
     lifecycle state.
     """
     if not meta.available:
         return ("Unavailable", _ROSE, "badgeError")
 
-    if meta.engine == AsrEngineId.ZAI_CLOUD:
-        return ("Cloud", _SKY, "badgeMuted")
-
     cached = bool(meta.hf_repo_id) and is_model_cached(meta.hf_repo_id)
     is_active = model_manager.active_model.id == meta.id
     if is_active:
-        # Try to get the adapter state. Some engines (e.g. CrisperWhisper) use
-        # the new pipeline engine system (AsrEngineRegistry) instead of the old
-        # adapter system — get_adapter() raises ValueError for them. In that
-        # case, fall back to the cache check below.
         try:
             state = model_manager.active_state
             if state == AsrAdapterState.READY:
@@ -226,8 +145,6 @@ def _status_for(meta: AsrModelMeta) -> Tuple[str, str, str]:
             if state == AsrAdapterState.ERROR:
                 return ("Error", _ROSE, "badgeError")
         except (ValueError, Exception):
-            # Engine not in the old adapter system (e.g. CrisperWhisper uses
-            # the new AsrEngineRegistry). Fall through to the cache check.
             pass
         # UNLOADED — still cached but not loaded.
         if cached:
@@ -243,8 +160,6 @@ def _status_icon_for(meta: AsrModelMeta) -> Tuple[str, str, str]:
     """Return (emoji_icon, icon_bg_color, icon_fg_color) for a model card."""
     if not meta.available:
         return ("❌", "rgba(244,63,94,0.10)", _ROSE)
-    if meta.engine == AsrEngineId.ZAI_CLOUD:
-        return ("☁️", "rgba(96,165,250,0.10)", _SKY)
     cached = bool(meta.hf_repo_id) and is_model_cached(meta.hf_repo_id)
     if cached:
         return ("✅", "rgba(16,185,129,0.10)", _EMERALD)
@@ -340,9 +255,6 @@ class _ModelWorker(QObject):
         self.log.emit(f"{meta.name} is ready.")
 
     async def _do_download(self, meta: AsrModelMeta) -> None:
-        if meta.engine == AsrEngineId.ZAI_CLOUD:
-            self.log.emit("Cloud model — nothing to download.")
-            return
         from ...downloaders.huggingface_downloader import download_model
 
         def _on_progress(pct: float) -> None:
@@ -363,9 +275,6 @@ class _ModelWorker(QObject):
         self.log.emit(f"{meta.name} unloaded.")
 
     async def _do_remove(self, meta: AsrModelMeta) -> None:
-        if meta.engine == AsrEngineId.ZAI_CLOUD:
-            self.failed.emit("Cloud model has no local cache to remove.")
-            return
         if model_manager.active_model.id == meta.id and \
                 model_manager.is_ready:
             self.log.emit(f"Unloading {meta.name} before removing cache ...")
@@ -378,9 +287,6 @@ class _ModelWorker(QObject):
             self.log.emit("No cached files found.")
 
     async def _do_verify(self, meta: AsrModelMeta) -> None:
-        if meta.engine == AsrEngineId.ZAI_CLOUD:
-            self.log.emit("Cloud model — verification N/A.")
-            return
         cached = is_model_cached(meta.hf_repo_id)
         if cached:
             p = get_model_path(meta.hf_repo_id)
@@ -428,9 +334,9 @@ _PIPELINE_STAGES: List[dict] = [
         "key": "asr",
         "icon": "🎙️",
         "name": "ASR",
-        "engine": "Whisper Turbo",
-        "hint": "Selectable — see cards below",
-        "size": "1.5 GB",
+        "engine": "Canary 1B v2",
+        "hint": "25 European languages",
+        "size": "3.9 GB",
         "status_key": "asr",
     },
     {
@@ -438,7 +344,7 @@ _PIPELINE_STAGES: List[dict] = [
         "icon": "⏱️",
         "name": "Alignment",
         "engine": "Pass-through",
-        "hint": "Removed in M3 — faster-whisper provides word timestamps",
+        "hint": "The speech model gives the word times",
         "size": "Built-in",
         "status_key": "available",
     },
@@ -673,7 +579,7 @@ class ModelsPage(BasePage):
                         else:
                             self._set_badge(asr_badge, "Not downloaded", "badgeMuted")
                 except (ValueError, Exception):
-                    # Engine not in the old adapter system (e.g. CrisperWhisper)
+                    # Engine not in the old adapter system (none at present)
                     cached = bool(active.hf_repo_id) and is_model_cached(active.hf_repo_id)
                     if cached:
                         self._set_badge(asr_badge, "Downloaded", "badge")
@@ -828,15 +734,13 @@ class ModelsPage(BasePage):
         badges.setSpacing(6)
         badges.setContentsMargins(0, 0, 0, 0)
 
-        # Quantization badge (e.g. FP16, INT8, NF4, cloud)
+        # Quantization badge (e.g. FP16, INT8, NF4)
         quant_lbl = meta.quantization
         badges.addWidget(self._make_badge(quant_lbl, "badgeMuted"))
 
         # Size badge
         if meta.size_bytes > 0:
             badges.addWidget(self._make_badge(_format_size(meta.size_bytes), "badgeMuted"))
-        elif meta.engine == AsrEngineId.ZAI_CLOUD:
-            badges.addWidget(self._make_badge("Cloud", "badgeMuted"))
 
         # GPU badge — emerald if CUDA-supported, muted otherwise
         if _supports_cuda(meta):
@@ -1172,7 +1076,7 @@ class ModelsPage(BasePage):
         # Metadata grid.
         self._meta_labels["size"].setText(_format_size(meta.size_bytes))
         self._meta_labels["quant"].setText(meta.quantization)
-        langs_count = len(meta.languages) if meta.languages else 0
+        langs_count = sum(code != "auto" for code in meta.languages or [])
         self._meta_labels["langs"].setText(
             f"{langs_count} language{'s' if langs_count != 1 else ''}"
         )
@@ -1228,22 +1132,19 @@ class ModelsPage(BasePage):
             return
 
         busy = self._worker is not None
-        is_cloud = meta.engine == AsrEngineId.ZAI_CLOUD
-        cached = is_cloud or (
-            bool(meta.hf_repo_id) and is_model_cached(meta.hf_repo_id)
-        )
+        cached = bool(meta.hf_repo_id) and is_model_cached(meta.hf_repo_id)
         # Safely check is_ready — engines not in the old adapter system
-        # (e.g. CrisperWhisper) raise ValueError via active_state.
+        # (none at present) raise ValueError via active_state.
         try:
             ready = is_active and model_manager.is_ready
         except (ValueError, Exception):
             ready = False
 
         self._btn_load.setEnabled(
-            not busy and not is_cloud and cached and not ready
+            not busy and cached and not ready
         )
         # Safely check active_state — engines not in the old adapter system
-        # (e.g. CrisperWhisper) raise ValueError. In that case, treat as
+        # (none at present) raise ValueError. In that case, treat as
         # not ready (can't unload via the old system).
         try:
             _active_state = model_manager.active_state if is_active else None
@@ -1258,11 +1159,11 @@ class ModelsPage(BasePage):
             )
         )
         self._btn_download.setEnabled(
-            not busy and not is_cloud and not cached
+            not busy and not cached
         )
-        self._btn_verify.setEnabled(not busy and not is_cloud and cached)
-        self._btn_remove.setEnabled(not busy and not is_cloud and cached)
-        self._btn_open_folder.setEnabled(not is_cloud and cached)
+        self._btn_verify.setEnabled(not busy and cached)
+        self._btn_remove.setEnabled(not busy and cached)
+        self._btn_open_folder.setEnabled(cached)
 
     # ===================================================================
     # Operations
@@ -1307,8 +1208,6 @@ class ModelsPage(BasePage):
         meta = self._current_meta
         if meta is None:
             return
-        if meta.engine == AsrEngineId.ZAI_CLOUD:
-            return
         if not (meta.hf_repo_id and is_model_cached(meta.hf_repo_id)):
             return
         reply = QMessageBox.warning(
@@ -1323,7 +1222,7 @@ class ModelsPage(BasePage):
     def _open_folder(self) -> None:
         """Open the model's cache directory in the OS file explorer."""
         meta = self._current_meta
-        if meta is None or meta.engine == AsrEngineId.ZAI_CLOUD:
+        if meta is None:
             return
         if not (meta.hf_repo_id and is_model_cached(meta.hf_repo_id)):
             return

@@ -193,80 +193,13 @@ Transcript = Conversation
 
 @dataclass
 class AsrOptions:
-    """Model-agnostic ASR options. Extended in future without breaking interface.
-
-    M2 wiring: advanced transcription options flow from the UI → PipelineWorker →
-    AsrOptions → FasterWhisperAsrEngine.transcribe(). Defaults match faster-whisper's
-    defaults so existing callers that only pass `language=` still work.
-
-    V2.3 (CrisperWhisper-Integration-UI): a `crisperwhisper_mode` field was added
-    for the verbatim/intended transcription mode. It has a default so existing
-    callers (and the faster-whisper engine) are unaffected — the field is only
-    read by the CrisperWhisper engine via getattr(options, "crisperwhisper_mode",
-    None).
-
-    Notes:
-      - `word_timestamps` defaults to True (faster-whisper default). M2 word-level
-        speaker assignment REQUIRES word timestamps — do not set False in batch mode.
-      - `temperature` is a comma-separated fallback ladder (string), parsed to a
-        tuple of floats inside the engine. Empty string → faster-whisper default.
-      - `chunk_length_s` and `batch_size` are accepted but NOT passed to
-        `WhisperModel.transcribe()` (faster-whisper handles internal chunking).
-        They are kept here for future use (e.g. batched inference pipeline).
-      - MOSS-specific options (moss_*) were removed in V2.1 when the MOSS engine
-        was deleted. Only the faster-whisper chain remains (plus CrisperWhisper
-        as an opt-in alternative).
-    """
+    """What the user asks of the speech engine."""
     language: str = "auto"
-    hotwords: str = ""
     # Filled by the pipeline: where speech was found, in seconds (None: unknown),
     # and a callback for the percentage that is done.
     speech_regions: Optional[list] = None
     on_progress: Optional[Callable[[float], None]] = None
-    # Advanced transcription options (M2 — wired from UI → engine)
-    task: str = "transcribe"          # "transcribe" or "translate"
-    beam_size: int = 1                # 1=greedy (fast), 5=balanced, 10=quality
-    temperature: str = "0.0,0.2,0.4,0.6,0.8,1.0"  # comma-separated fallback ladder
-    chunk_length_s: int = 30          # Whisper receptive field is 30s (reserved)
-    batch_size: int = 1               # parallel chunks (reserved, 1=safest)
-    word_timestamps: bool = True      # faster-whisper default (needed for M2)
-    # Off, Whisper Turbo skips whole sentences in long recordings.
-    condition_on_prev_tokens: bool = True
-    compression_ratio_threshold: float = 2.4
-    no_speech_threshold: float = 0.6
-    logprob_threshold: float = -1.0
-    # Whisper's hard limit is 448 TOTAL tokens (prompt + generated). The prompt
-    # (special tokens + optional hotwords + condition_on_previous_tokens context)
-    # typically consumes 30–150 tokens. A default of 224 leaves 224 for the
-    # prompt, which is safe in virtually all cases. The engine also has a
-    # retry-without-max_new_tokens fallback if this value still exceeds the limit.
-    max_new_tokens: int = 224
-
-    # ── CrisperWhisper-specific (V2.3 — CrisperWhisper-Integration-UI) ──
-    # Used only when engine_id == "crisper_whisper". The CrisperWhisper engine
-    # reads this via `getattr(options, "crisperwhisper_mode", None)` so existing
-    # callers that don't set it get the engine's default mode (verbatim).
-    #   "verbatim" — preserve exactly what was spoken (fillers, stutters, vocal
-    #                events like [UM], [LAUGHTER])
-    #   "intended" — clean, readable transcript (numbers/dates formatted,
-    #                disfluencies removed)
-    crisperwhisper_mode: str = "verbatim"
-
-    # V2.4 (Issue 4 — Fix-CW-Speakers-UI-Quality): CrisperWhisper model size.
-    # One of "large", "turbo", "medium", "small". The UI shows a "Model size"
-    # dropdown when CrisperWhisper is selected; the PipelineWorker reads this
-    # value from advanced_options and forwards it to EnginePool.get_asr(), which
-    # calls CrisperWhisperAsrEngine.set_model_size() on the freshly-constructed
-    # engine BEFORE load(). The CrisperWhisper engine itself does NOT read this
-    # field at transcribe() time (model size is a load-time concern, not a
-    # per-transcription option). The field is kept on AsrOptions for API
-    # symmetry with crisperwhisper_mode and to allow non-UI callers (e.g. a
-    # future CLI) to set it.
-    #   "large"  — best quality (default; matches the original hardcoded MODEL_ID)
-    #   "turbo"  — fastest, slight quality drop
-    #   "medium" — good tradeoff
-    #   "small"  — smallest, fastest
-    crisperwhisper_model_size: str = "large"
+    task: str = "transcribe"          # or "translate" (to English)
 
 
 # ─── Progress reporting ───────────────────────────────────────────────
@@ -346,7 +279,7 @@ class EngineInfo:
     and covers a much richer set of capabilities (word timestamps, hotwords,
     hallucination mitigation, etc.).
     """
-    name: str                       # "Whisper Turbo", "Silero VAD", etc.
+    name: str                       # "Canary 1B v2", "Silero VAD", etc.
     version: str = ""               # "1.0", "3.1", etc.
     device: str = "cuda"            # "cuda", "cpu"
     supports_batch: bool = True       # keep for backwards-compat

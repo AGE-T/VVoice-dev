@@ -38,23 +38,13 @@ def test_failed_save_leaves_the_old_file(tmp_path):
     assert load_json(f, None) == [1]
 
 
-def test_old_threshold_default_is_replaced(files):
+def test_settings_of_the_whisper_engines_are_migrated(files):
     f = files / "app_settings.json"
-    f.write_text('{"default_compression_ratio_threshold": 1.35, "default_beam_size": 2}', encoding="utf-8")
+    f.write_text('{"settings_version": 2, "asr_engine_id": "crisper_whisper", "default_beam_size": 5,'
+                 ' "default_language": "ja", "theme": "light", "default_task": "translate"}', encoding="utf-8")
     s = settings_store.SettingsStore()
-    assert s.get("default_compression_ratio_threshold") == 2.4 and s.get("default_beam_size") == 2
-
-
-def test_old_context_switch_is_turned_on_once(files):
-    f = files / "app_settings.json"
-    f.write_text('{"default_condition_on_prev_tokens": false}', encoding="utf-8")
-    s = settings_store.SettingsStore()
-    assert s.get("default_condition_on_prev_tokens") is True
-    s.set("default_condition_on_prev_tokens", False)   # a choice made now is kept
-    assert settings_store.SettingsStore().get_all()["default_condition_on_prev_tokens"] is False
-
-
-def test_context_is_on_by_default_everywhere():
-    from vibevoice.pipeline.types import AsrOptions
-    assert AsrOptions().condition_on_prev_tokens is True
-    assert settings_store._DEFAULTS["default_condition_on_prev_tokens"] is True
+    assert s.get("asr_engine_id") is None and s.get("default_beam_size") is None
+    assert s.get("default_language") == "auto" and s.get("theme") == "light"
+    assert s.get("default_task") == "translate"
+    s.set("default_language", "hu")
+    assert settings_store.SettingsStore().get("default_language") == "hu"

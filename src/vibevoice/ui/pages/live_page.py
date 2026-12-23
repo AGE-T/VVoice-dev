@@ -3,7 +3,7 @@ VibeVoice Studio — Live Transcription Page
 
 Real-time microphone transcription using the pipeline architecture.
 Captures audio from the microphone, chunks it, and runs the full pipeline
-(Whisper ASR + Silero VAD + wav2vec2 Alignment + Pyannote Speaker)
+(Silero VAD + Canary + Pyannote)
 on each chunk for near-real-time transcription with diarization.
 
 Chunking strategy is configurable via the Live Settings panel:
@@ -22,7 +22,7 @@ from PySide6.QtCore import Qt, QThread, Signal, QTimer, Slot
 from PySide6.QtWidgets import (
     QGroupBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
     QTextEdit, QComboBox, QCheckBox,
-    QSpinBox, QDoubleSpinBox, QGridLayout,
+    QSpinBox, QDoubleSpinBox, QGridLayout, QFrame, QScrollArea, QSizePolicy, QWidget,
 )
 
 from .base_page import BasePage
@@ -30,7 +30,7 @@ from ...audio import WaveformModel, WaveformWidget
 
 logger = logging.getLogger(__name__)
 
-# Audio sample rate (Hz) — fixed at 16kHz for Whisper.
+# Audio sample rate (Hz) — fixed at 16 kHz for the model.
 SAMPLE_RATE = 16000
 
 # VAD frame size for pause-based chunking: 32ms = 512 samples at 16kHz.
@@ -361,7 +361,7 @@ class LiveCaptureWorker(QThread):
                         and has_speech_ever
                         and silence_frames >= auto_pause_frame_target):
                     # Flush any remaining speech in the buffer first (skip
-                    # pure-silence tails to avoid a wasted Whisper call).
+                    # pure-silence tails to avoid a wasted model call).
                     if speech_samples > 0:
                         _emit_chunk("auto-pause-flush")
                     elif total_buffered_samples > 0:
@@ -475,7 +475,7 @@ class LiveCaptureWorker(QThread):
                 self._wav_writer = None
             # Flush any remaining buffered audio so we don't lose the tail.
             # Skip pure-silence tails (speech_samples == 0) to avoid wasting
-            # a Whisper call on trailing silence after the last pause boundary.
+            # a model call on trailing silence after the last pause boundary.
             if total_buffered_samples > 0 and speech_samples > 0:
                 _emit_chunk("flush")
             elif total_buffered_samples > 0:
@@ -509,18 +509,9 @@ class LiveTranscribeWorker(QThread):
     segments_final = Signal(list)          # Final segments WITH speakers (replaces provisional)
     finalization_done = Signal()           # Phase 2 complete (UI can save to history)
 
-    def __init__(self, language: str = "auto", engine_id: str = "faster_whisper",
-                 model_size: str = None):
+    def __init__(self, language: str = "auto"):
         super().__init__()
         self._language = language
-        # Which ASR engine to use (e.g. "faster_whisper" or "crisper_whisper").
-        # Forwarded to engine_pool.get_asr() below — without this, Live mode
-        # would always use faster-whisper even if the user selected
-        # CrisperWhisper on the Transcription page.
-        self._engine_id = engine_id
-        # Model size (CrisperWhisper only — "large", "turbo", "medium", "small").
-        # None = use the engine's default ("large"). Forwarded to get_asr().
-        self._model_size = model_size
         self._queue = []
         self._running = False
         self._pipeline = None
@@ -589,14 +580,9 @@ class LiveTranscribeWorker(QThread):
 
             asr, asr_impl = engine_pool.get_asr(
                 "whisper_diarization", on_status,
-                engine_id=self._engine_id,
-                model_size=self._model_size,
             )
             engine_status["asr"] = asr_impl
 
-            # Alignment: pass-through (wav2vec2 was removed in M3 — faster-whisper
-            # provides word timestamps natively, and a separate alignment pass is
-            # too slow for real-time chunks anyway).
             alignment, align_impl = engine_pool.get_alignment("whisper_diarization", on_status)
             engine_status["alignment"] = align_impl
 
@@ -624,18 +610,11 @@ class LiveTranscribeWorker(QThread):
         self._pipeline = Pipeline(vad, asr, alignment, speaker)
         self._speaker_engine = speaker  # keep ref for per-chunk diarization
         self._speaker_impl = speaker_impl  # "pyannote" or "pass-through"
-        self.status_update.emit("Whisper model ready. Starting capture...")
+        self.status_update.emit("Speech model ready. Starting capture...")
         self.model_ready.emit()  # Signal the UI to start capture now
 
         cancel = CancelToken()
-        # Build AsrOptions. For CrisperWhisper, pass the crisperwhisper_mode
-        # (defaults to "verbatim" — the Live page doesn't expose a mode toggle,
-        # so the config default is used). For faster-whisper, the field is
-        # ignored.
-        options = AsrOptions(
-            language=self._language,
-            crisperwhisper_mode="verbatim",
-        )
+        options = AsrOptions(language=self._language)
 
         while self._running or self._queue:
             # Keep processing while running OR while there are chunks in the
@@ -650,7 +629,7 @@ class LiveTranscribeWorker(QThread):
                 self.status_update.emit(f"Transcribing ({chunk_duration:.1f}s)...")
 
                 try:
-                    # Step 1: ASR transcription (Whisper)
+                    # Step 1: transcription
                     segments = self._pipeline.asr.transcribe(
                         chunk, SAMPLE_RATE, options, cancel
                     )
@@ -701,7 +680,7 @@ class LiveTranscribeWorker(QThread):
                     # BUG FIX (live_session.json analysis): the session ended
                     # with 8 tiny segments (0.0–0.8s) all at confidence 0.134,
                     # containing repetitive hallucinations ("Hallindul!",
-                    # "Jó nén!", "Oh god!"). These are Whisper hallucinations
+                    # "Jó nén!", "Oh god!"). These are hallucinations
                     # on near-silence chunks. We drop them:
                     #   - 0-duration segments (start == end) are always invalid
                     #   - Very low confidence (<0.3) AND very short (<1.2s)
@@ -719,7 +698,7 @@ class LiveTranscribeWorker(QThread):
                             )
                             continue
                         # Drop low-confidence + very-short hallucinations
-                        # (CrisperWhisper gives no confidence: keep those.)
+                        # (Without a confidence it is kept.)
                         seg_conf = seg.confidence
                         if seg_conf is not None and seg_conf < 0.30 and seg_dur < 1.2:
                             logger.info(
@@ -927,6 +906,17 @@ class LivePage(BasePage):
             title="Live Transcription",
             subtitle="Real-time speech-to-text from your microphone",
         )
+        # In a small window the page scrolls instead of squeezing the settings.
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        inner = QWidget()
+        page_layout = self._content_layout
+        self._content_layout = QVBoxLayout(inner)
+        self._content_layout.setContentsMargins(0, 0, 8, 0)
+        self._content_layout.setSpacing(16)
+        scroll.setWidget(inner)
+        page_layout.addWidget(scroll)
 
         self._capture_worker: Optional[LiveCaptureWorker] = None
         self._transcribe_worker: Optional[LiveTranscribeWorker] = None
@@ -1035,36 +1025,6 @@ class LivePage(BasePage):
 
         controls_layout.addStretch()
 
-        # ── V2.3 (Audit-Fixes): ASR engine selector ──
-        # Same pattern as the Transcription page. The dropdown is populated
-        # from AsrEngineRegistry — each item carries display_name as its
-        # visible text and engine_id as userData (retrievable via
-        # currentData()). The selected engine_id is forwarded to
-        # LiveTranscribeWorker → engine_pool.get_asr(engine_id=...) so that
-        # Live mode honors the engine selection instead of always falling
-        # back to faster-whisper.
-        from ...asr.registry import AsrEngineRegistry
-        engine_row = QHBoxLayout()
-        engine_row.setSpacing(8)
-        engine_row.addWidget(QLabel("ASR Engine:"))
-        self._engine_combo = QComboBox()
-        self._engine_combo.setMinimumWidth(200)
-        factories = AsrEngineRegistry.list_factories()
-        if not factories:
-            # Defensive fallback — asr/__init__.py registers faster_whisper
-            # at import time, so this should never trigger.
-            self._engine_combo.addItem("Faster-Whisper (CT2)", "faster_whisper")
-        else:
-            for factory in factories:
-                self._engine_combo.addItem(factory.display_name, factory.engine_id)
-        self._engine_combo.setToolTip(
-            "Which ASR engine to use for live transcription. "
-            "CrisperWhisper offers verbatim/intended modes but is heavier; "
-            "Faster-Whisper is faster and lighter for real-time use."
-        )
-        engine_row.addWidget(self._engine_combo, 1)
-        controls_layout.addLayout(engine_row)
-
         self.content_layout.addWidget(controls)
 
         # --- Live Settings (chunking strategy + VAD) ---
@@ -1095,7 +1055,7 @@ class LivePage(BasePage):
         self._pause_btn.clicked.connect(self._on_pause)
         btn_layout.addWidget(self._pause_btn)
 
-        self._stop_btn = QPushButton("Stop & Save")
+        self._stop_btn = QPushButton("Stop && Save")
         self._stop_btn.setMinimumHeight(44)
         self._stop_btn.setEnabled(False)
         self._stop_btn.setCursor(Qt.PointingHandCursor)
@@ -1155,7 +1115,7 @@ class LivePage(BasePage):
         self._transcript_edit.setPlaceholderText(
             "Transcript will appear here as you speak…\n\n"
             "Audio is captured in sentence-like chunks (pause-based by default —\n"
-            "adjust in Live Settings) and transcribed with Whisper. There is a\n"
+            "adjust in Live Settings) and transcribed. There is a\n"
             "1-3 second delay after each chunk."
         )
         transcript_layout.addWidget(self._transcript_edit)
@@ -1245,6 +1205,7 @@ class LivePage(BasePage):
         
         self.content_layout.addWidget(wf_group)
 
+        self._transcript_edit.setMinimumHeight(120)
         self.content_layout.addWidget(transcript_group, 1)
 
         # Store segments for export
@@ -1270,10 +1231,7 @@ class LivePage(BasePage):
         group.setToolTip(
             "Microphone capture and chunking settings.\n\n"
             "These settings control how audio is recorded and split into\n"
-            "chunks before being sent to the ASR engine. They apply to\n"
-            "BOTH ASR engines (Faster-Whisper and CrisperWhisper) — the\n"
-            "engine processes the chunks, but the capture + chunking is\n"
-            "the same regardless of which engine is selected."
+            "chunks before being sent to the speech model."
         )
         layout = QGridLayout(group)
         layout.setContentsMargins(14, 16, 14, 14)
@@ -1383,6 +1341,7 @@ class LivePage(BasePage):
         )
         self._auto_pause_check.stateChanged.connect(self._save_live_settings)
         layout.addWidget(self._auto_pause_check, 3, 0, 1, 4)
+        group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
 
         # Apply consistent muted styling to all labels in this group.
         for i in range(layout.count()):
@@ -1621,44 +1580,7 @@ class LivePage(BasePage):
                 bool(self.ctx.settings.get("live_show_waveform", True)))
 
         # Start transcribe worker first (loads model)
-        # Forward the selected ASR engine_id (from the microphone controls
-        # dropdown) to the worker — without this, Live mode always used
-        # faster-whisper even when the user picked CrisperWhisper.
-        engine_id = self._engine_combo.currentData() or "faster_whisper"
-
-        # Pre-flight check: if CrisperWhisper is selected but not installed,
-        # show a clear error and abort the start (don't create the worker).
-        if engine_id == "crisper_whisper":
-            try:
-                import crisperwhisper  # noqa: F401
-            except ImportError:
-                from PySide6.QtWidgets import QMessageBox
-                self._is_recording = False
-                self._start_btn.setEnabled(True)
-                self._pause_btn.setEnabled(False)
-                self._stop_btn.setEnabled(False)
-                QMessageBox.warning(
-                    self,
-                    "CrisperWhisper not installed",
-                    "The CrisperWhisper package is not installed in this environment.\n\n"
-                    "To use CrisperWhisper, install it with:\n"
-                    "    pip install crisperwhisper[transformers]\n\n"
-                    "Run this in the app's venv:\n"
-                    "    venv\\Scripts\\pip install crisperwhisper[transformers]\n\n"
-                    "Or switch to Faster-Whisper in the engine dropdown.",
-                )
-                self._status_label.setText("⚠ CrisperWhisper not installed — switch to Faster-Whisper or install the package.")
-                self.log("⚠ Cannot start: CrisperWhisper package not installed.")
-                return
-
-        # Read CrisperWhisper model size from settings (if CrisperWhisper is selected)
-        cw_model_size = None
-        if engine_id == "crisper_whisper":
-            cw_model_size = str(self.ctx.settings.get("crisperwhisper_model_size", "large") or "large")
-
-        self._transcribe_worker = LiveTranscribeWorker(
-            language=lang, engine_id=engine_id, model_size=cw_model_size
-        )
+        self._transcribe_worker = LiveTranscribeWorker(language=lang)
         self._transcribe_worker.text_ready.connect(self._on_text_ready)
         self._transcribe_worker.segments_ready.connect(self._on_segments_ready)
         self._transcribe_worker.status_update.connect(self._on_status)
@@ -1695,7 +1617,7 @@ class LivePage(BasePage):
         self._elapsed_timer.start(1000)
         self._processing_indicator.start()
 
-        self._status_label.setText("Loading engines + Whisper model… (capture starts when ready)")
+        self._status_label.setText("Loading the speech model… (capture starts when ready)")
         self.log("🔴 Live recording started.")
 
     def _start_capture(self):
@@ -1913,8 +1835,8 @@ class LivePage(BasePage):
                 timestamp=time.time(),
                 filename="live_session",
                 file_path=self._wav_output_path if self._save_audio_after_stop else "",
-                model_id="pipeline-whisper-live",
-                model_name="Pipeline (Whisper) — Live",
+                model_id="pipeline-live",
+                model_name="Canary — Live",
                 language=self._lang_combo.currentData() or "auto",
                 task="transcribe",
                 text=self._full_text,
@@ -2192,7 +2114,7 @@ class LivePage(BasePage):
         # for speed (full diarization per 10s chunk is too slow for real-time).
         # We do NOT show the diarization warning dialog here - the pass-through
         # is by design, not a failure. The user can use the Transcription page
-        # with "Whisper + Diarization" mode for speaker-separated transcripts.
+        # with "Speech + speakers" mode for speaker-separated transcripts.
 
     @Slot(str)
     def _on_error(self, error: str):

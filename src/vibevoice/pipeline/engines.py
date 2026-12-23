@@ -104,14 +104,13 @@ class VadEngine(Engine):
 class AsrEngine(Engine):
     """Automatic Speech Recognition — converts speech to text.
 
-    This interface is completely model-agnostic. Whisper, Qwen3, etc. are all
+    This interface is completely model-agnostic. Canary, Whisper, etc. are all
     implementations. The pipeline never depends on model-specific concepts.
-    (MOSS was removed in V2.1 — FasterWhisperAsrEngine is the only impl now.)
 
     V2.2 (ModularASR-Registry-Capabilities): every ASR engine now also declares
     its capabilities via the abstract `capabilities` property. The UI reacts to
     these capability flags, NOT to engine names — so adding a new engine (e.g.
-    CrisperWhisper) doesn't require touching UI code, just declaring the right
+    an experimental one) doesn't require touching UI code, just declaring the right
     capability set at registration time.
     """
 

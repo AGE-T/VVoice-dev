@@ -1,22 +1,6 @@
-"""
-VibeVoice Studio — Pipeline Orchestrator
+"""The transcription pipeline: VAD, speech recognition, speakers, result.
 
-Simple sequential coordinator. The ONLY component that coordinates
-execution order. No engine ever calls another engine.
-
-v1.0: Sequential batch processing on a single background thread.
-v2.0: Queue-based streaming (only for slow stages: ASR + Speaker).
-
-M1+M3 changes:
-- Returns Conversation (with ConversationMetadata) instead of flat Transcript.
-- Alignment stage REMOVED (faster-whisper provides word_timestamps natively).
-- Consistency checks emitted to logs only (NOT stored in the model).
-
-Features:
-- Stage-based progress reporting (not model-based)
-- Cancellation support via CancelToken
-- Performance logging per stage (stage_timings in ConversationMetadata)
-- Clean cancellation: stops between stages, frees resources
+The engines are passed in, so the pipeline does not know the models.
 """
 from __future__ import annotations
 
@@ -41,7 +25,6 @@ STAGE_LOADING_AUDIO = "Loading Audio"
 STAGE_PREPROCESSING = "Preprocessing"
 STAGE_VAD = "Voice Activity Detection"
 STAGE_ASR = "Speech Recognition"
-# M3: Alignment stage removed — faster-whisper provides word_timestamps natively.
 # We keep the constant for backwards-compat references in logs/UI mappings,
 # but the pipeline no longer executes an alignment stage.
 STAGE_ALIGNMENT = "Alignment"
@@ -57,7 +40,7 @@ class Pipeline:
     Each stage is an independent engine with a common interface.
     No engine ever calls another engine — only the orchestrator does.
 
-    Note: the alignment stage is no longer executed. faster-whisper provides
+    Note: the alignment stage is no longer executed. the speech engine provides
     word-level timestamps natively (word_timestamps=True), making a separate
     wav2vec2 alignment pass redundant and slow. The AlignmentEngine is still
     accepted in __init__ for backwards-compat (it may be a PassthroughEngine),
@@ -90,7 +73,7 @@ class Pipeline:
         Args:
             audio: (N,) float32 mono audio, 16kHz
             sample_rate: typically 16000
-            options: AsrOptions (language, hotwords, etc.)
+            options: AsrOptions (language, task)
             source_file: original filename for metadata
             on_progress: callback for UI updates
             cancel: cancellation token (check between stages)
@@ -162,11 +145,6 @@ class Pipeline:
                     full_text="(no transcription produced)",
                     metadata=metadata,
                 )
-
-            # M3: Alignment stage REMOVED.
-            # faster-whisper returns word-level timestamps directly via
-            # word_timestamps=True. A separate wav2vec2 alignment pass would
-            # be redundant and adds ~3s of latency per file.
 
             # ─── Stage 3: Speaker Diarization (enriches IN-PLACE) ────
             check_cancel()

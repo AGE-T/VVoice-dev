@@ -3,7 +3,7 @@ VibeVoice Studio — ASR Adapter Interface (Python)
 
 This module is the Python mirror of the TypeScript `AsrAdapter` interface in
 `src/lib/vibevoice/asr/types.ts`. Every speech recognition engine — whether
-it runs locally (PyTorch/Whisper, Parakeet, …) or via a cloud API — must
+it runs locally (PyTorch) or via a cloud API — must
 implement this abstract base class.
 
 The GUI communicates ONLY with the Model Manager, which talks to adapters.
@@ -28,28 +28,9 @@ from typing import Callable, Optional
 
 
 class AsrEngineId(str, Enum):
-    """Engine families supported by the adapter layer.
+    """Engine families."""
 
-    NOTE: The ``MOSS`` member was removed in V2.1 (RemoveMOSS-Complete) when
-    the MOSS engine was deleted. Only the Whisper engine is used at runtime.
-
-    V2.3 (CrisperWhisper-Engine): ``CRISPER_WHISPER`` was added for the
-    CrisperWhisper 2.0 backend (verbatim/intended modes, supervised
-    cross-attention word timestamps). It is registered alongside
-    ``WHISPER`` (faster-whisper) in the ``AsrEngineRegistry``.
-    """
-
-    VIBEVOICE = "vibevoice"
-    WHISPER = "whisper"
-    CRISPER_WHISPER = "crisper_whisper"
-    PARAKEET = "parakeet"
     CANARY = "canary"
-    MOONSHINE = "moonshine"
-    OWSM = "owsm"
-    ZAI_CLOUD = "zai-cloud"
-    ARK_ASR = "ark-asr"
-    QWEN3_ASR = "qwen3-asr"
-    FUN_ASR = "fun-asr"
 
 
 class AsrAdapterState(str, Enum):
@@ -110,24 +91,7 @@ class AsrTranscribeOptions:
     # Optional progress callback (0–100) for upload/decode phases.
     on_progress: Optional[Callable[[float], None]] = None
 
-    # Whisper-family advanced options. These are ignored by engines that do
-    # not understand them (the model manager / adapter selects what to use).
     task: str = "transcribe"  # "transcribe" | "translate"
-    beam_size: int = 1
-    temperature: str = "0.0,0.2,0.4,0.6,0.8,1.0"  # comma-separated fallback ladder
-    chunk_length_s: int = 30
-    batch_size: int = 1
-    word_timestamps: bool = False
-    condition_on_prev_tokens: bool = True
-    compression_ratio_threshold: float = 1.35
-    no_speech_threshold: float = 0.6
-    logprob_threshold: float = -1.0
-    max_new_tokens: int = 400  # Whisper max_target_positions is 448; leave room for prompt tokens
-
-    # NOTE: MOSS-family advanced options (moss_max_new_tokens, moss_num_beams,
-    # moss_do_sample, moss_temperature, moss_top_k, moss_top_p,
-    # moss_repetition_penalty, moss_include_timestamps, moss_include_speakers)
-    # were removed in V2.1 (RemoveMOSS-Complete) along with the MOSS engine.
 
 
 @dataclass

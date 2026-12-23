@@ -14,31 +14,33 @@ _CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "VibeVoiceStudio"
 _SETTINGS_FILE = _CONFIG_DIR / "app_settings.json"
 
 _DEFAULTS: dict[str, Any] = {
-    "settings_version": 2,
+    "settings_version": 3,
     "theme": "dark", "ui_language": "en",
     "download_location": "", "model_cache_location": "",
     "default_model_id": "", "default_language": "auto",
     "gpu_preference": "auto", "cpu_fallback": False,
     "ffmpeg_location": "", "auto_updates": False, "telemetry": False,
-    "default_task": "transcribe", "default_beam_size": 1,
-    "default_temperature": "0.0,0.2,0.4,0.6,0.8,1.0",
-    "default_chunk_length_s": 30, "default_batch_size": 1,
-    "default_word_timestamps": False, "default_condition_on_prev_tokens": True,
-    "default_compression_ratio_threshold": 2.4,
-    "default_no_speech_threshold": 0.6, "default_logprob_threshold": -1.0,
-    # 224 — the safe max. Whisper's hard limit is 448 total (prompt + generated).
-    # The prompt typically uses 30-150 tokens, so 224 leaves enough room.
-    # The old default (448) caused frequent token-limit crashes.
-    "default_max_new_tokens": 224,
+    "default_task": "transcribe",
     "default_export_format": "txt", "export_location": "",
     # Live recording settings
     "live_save_audio": True,
     "live_audio_save_location": "",
     "live_show_waveform": True,
     "live_waveform_color": "#10b981",
-    # CrisperWhisper settings
-    "crisperwhisper_model_size": "large",
 }
+
+# Options that only the earlier Whisper engines had.
+_WHISPER_ONLY = (
+    "asr_engine_id", "crisperwhisper_model_size", "default_beam_size", "default_temperature",
+    "default_chunk_length_s", "default_batch_size", "default_word_timestamps",
+    "default_condition_on_prev_tokens", "default_compression_ratio_threshold",
+    "default_no_speech_threshold", "default_logprob_threshold", "default_max_new_tokens",
+)
+
+
+def _languages() -> tuple[str, ...]:
+    from ..asr.engines.canary.engine import LANGUAGES
+    return LANGUAGES
 
 
 class SettingsStore:
@@ -48,16 +50,15 @@ class SettingsStore:
 
     def _load(self) -> None:
         saved = load_json(_SETTINGS_FILE, {})
-        # Before version 2 this switch had no effect: the context was always on.
-        # A saved "off" was the default, not a choice that anyone saw working.
-        if saved.get("settings_version", 1) < 2:
-            saved["default_condition_on_prev_tokens"] = True
-            saved["settings_version"] = 2
+        # Version 3: Canary replaced the Whisper engines.
+        if saved.get("settings_version", 1) < 3:
+            for key in _WHISPER_ONLY:
+                saved.pop(key, None)
+            saved["default_model_id"] = ""
+            if saved.get("default_language", "auto") not in ("auto", *_languages()):
+                saved["default_language"] = "auto"
+            saved["settings_version"] = 3
         self._data.update(saved)
-        # 1.35 was the old default. Normal speech exceeds it, so Whisper redid
-        # about half of the segments with random sampling.
-        if self._data.get("default_compression_ratio_threshold") == 1.35:
-            self._data["default_compression_ratio_threshold"] = 2.4
 
     def _save(self) -> None:
         try:
