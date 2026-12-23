@@ -8,7 +8,7 @@ def test_failed_diarization_is_retried_and_reported_every_time(monkeypatch):
         def load(self):
             if not ok:
                 raise RuntimeError("no token")
-            self._pipeline = object()
+            self._models = object()
     monkeypatch.setattr(ep, "PyannoteSpeakerEngine", Speaker)
     for _ in range(2):
         assert pool.get_speaker("whisper_diarization")[1] == "pass-through"

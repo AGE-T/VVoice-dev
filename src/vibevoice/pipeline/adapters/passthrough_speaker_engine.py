@@ -1,7 +1,7 @@
 """VibeVoice Studio — Pass-through Speaker Engine
 
 Fallback speaker engine — used when PyannoteSpeakerEngine fails to load
-(missing HF token, missing pyannote.audio package, or model load failure).
+(missing model files, for example).
 Assigns "Speaker 1" to all segments — diarization is NOT active.
 The UI MUST display a clear warning when this fallback is used.
 """

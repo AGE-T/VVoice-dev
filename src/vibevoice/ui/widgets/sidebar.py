@@ -5,6 +5,7 @@ Refined sidebar with Lucide SVG icons (monochrome outline style).
 Icons change color based on state: active (emerald), inactive (gray), hover (white).
 """
 from __future__ import annotations
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QHBoxLayout,
 )
 
+from ... import __version__
 from ..icons import get_icon, COLOR_INACTIVE, COLOR_ACTIVE
 
 PAGES = [
@@ -136,7 +138,7 @@ class Sidebar(QWidget):
         layout.addWidget(scroll, 1)
 
         # --- Footer ---
-        footer = QLabel("v1.0.0")
+        footer = QLabel(f"v{__version__}")
         footer.setObjectName("sidebarFooter")
         footer.setAlignment(Qt.AlignCenter)
         footer.setFixedHeight(32)

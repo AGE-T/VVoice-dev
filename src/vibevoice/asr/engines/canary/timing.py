@@ -5,26 +5,25 @@ is spoken. The best monotonic path through that attention gives the times.
 """
 from __future__ import annotations
 
-import numba
 import numpy as np
 
 
-@numba.njit(cache=True)
 def _steps(cost):
+    """Where the cheapest path into each cell comes from: 0 both, 1 row, 2 column.
+
+    Cells on one diagonal do not depend on each other, so each is one step.
+    """
     rows, cols = cost.shape
     total = np.full((rows + 1, cols + 1), np.inf)
     total[0, 0] = 0.0
     step = np.zeros((rows + 1, cols + 1), np.int8)
-    for i in range(1, rows + 1):
-        for j in range(1, cols + 1):
-            both, row, col = total[i - 1, j - 1], total[i - 1, j], total[i, j - 1]
-            if both <= row and both <= col:
-                best, step[i, j] = both, 0
-            elif row <= col:
-                best, step[i, j] = row, 1
-            else:
-                best, step[i, j] = col, 2
-            total[i, j] = cost[i - 1, j - 1] + best
+    for d in range(2, rows + cols + 1):
+        i = np.arange(max(1, d - cols), min(rows, d - 1) + 1)
+        j = d - i
+        options = np.stack([total[i - 1, j - 1], total[i - 1, j], total[i, j - 1]])
+        best = options.argmin(0)                       # the first one of equals
+        step[i, j] = best
+        total[i, j] = cost[i - 1, j - 1] + options[best, np.arange(len(i))]
     return step
 
 

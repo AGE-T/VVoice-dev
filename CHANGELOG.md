@@ -1,6 +1,24 @@
 # Changes
 
-## Unreleased (December 2026)
+## 2.0.0 (December 2026)
+
+### An application of its own
+- `VibeVoice Studio.exe` and an installer (English, Hungarian) that contains
+  everything, the models too. No Python, no packages, no FFmpeg, no download, no
+  Hugging Face account; it works without the internet from the first start.
+- PyTorch is gone. The models run in ONNX Runtime with DirectML: a 100-minute
+  recording takes 109 seconds instead of 294 on an RTX 5070, with the same text
+  (97.8 % of the words; the old engine differed from itself as much when the
+  number format changed) and the same speakers. The program without the models is
+  274 MB instead of 6.2 GB.
+- Any graphics card with DirectX 12 should work, not only NVIDIA; without one the
+  processor does the work, slowly. Tried on NVIDIA only.
+- Videos are read by the FFmpeg libraries of Qt.
+- Whoever speaks first is Speaker 1.
+- A second start shows the open window. Problems are written to
+  `%APPDATA%\VibeVoiceStudio\vibevoice.log`; the transcripts never are.
+- The computer check shows what matters: model files, graphics card, a trial
+  run, microphone, videos, folder of the transcripts.
 
 ### New speech engine
 - NVIDIA Canary 1B v2 is the only speech engine. It made the fewest errors on
@@ -20,7 +38,7 @@
   chunking, threshold and duration numbers. When somebody speaks without a pause,
   text appears after 10, 20 or 30 seconds; it was always 30.
 - Files: one "Speakers" choice replaces the minimum and maximum; one progress bar
-  per file; the model download shows how far it is.
+  per file.
 - Settings that did nothing are gone (theme, interface language, GPU choice, CPU
   fallback, FFmpeg path, updates, telemetry, default export format and folder).
 
@@ -45,14 +63,9 @@
 - Exported times above one hour.
 - "Open Folder" in Settings.
 - The Live page scrolls in a small window; its settings no longer overlap.
-- The PyTorch repair installs torch and torchaudio together, from a current
-  package source for cards older than the RTX 50 series.
-
-### Changed
-- `run.bat` only checks for missing packages; it no longer upgrades pip or
-  changes the global pip settings at every start.
 
 ### Removed
+- The Hugging Face token, the model download and the choice of model folder.
 - PDF export: it needed a package that was never installed. Word can save as PDF.
 - Fixed-interval recognition and automatic pause on the Live page.
 - Faster-Whisper (Large V3 Turbo) and CrisperWhisper, with the engine selector

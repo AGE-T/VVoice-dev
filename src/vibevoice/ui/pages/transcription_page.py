@@ -14,10 +14,10 @@ from PySide6.QtWidgets import (
 from .base_page import BasePage
 from .pipeline_worker import PipelineWorker
 from ..widgets.transcript_panel import TranscriptPanel
-from ...downloaders import huggingface_downloader as hub, speech_model
+from ...native.runtime import missing_files
 from ...store.history import HistoryEntry
 from ...transcript import LANGUAGE_NAMES, clock
-from ...utils.ffmpeg import ALL_SUPPORTED_FORMATS, is_supported_file
+from ...utils.media import ALL_SUPPORTED_FORMATS, is_supported_file
 
 LANGUAGE_CODES = list(LANGUAGE_NAMES)
 
@@ -239,14 +239,9 @@ class TranscriptionPage(BasePage):
         self._start_btn.setEnabled(count > 0)
         self._cancel_btn.setVisible(busy)
         self._cancel_btn.setEnabled(busy)
-        hints = []
-        if not speech_model.is_installed():
-            hints.append(f"The first start also downloads the speech model ({speech_model.SIZE_TEXT}).")
-        if not hub.has_hf_token():
-            hints.append("Speakers cannot be told apart yet. "
-                         '<a style="color:#10b981" href="settings">Set it up in Settings</a>')
-        self._hint.setText("<br>".join(hints))
-        self._hint.setVisible(bool(hints) and not busy)
+        missing = missing_files()
+        self._hint.setText("Some files of the application are missing. Install it again." if missing else "")
+        self._hint.setVisible(bool(missing))
 
     @Slot()
     def _on_start_clicked(self) -> None:
@@ -278,7 +273,6 @@ class TranscriptionPage(BasePage):
         self._current_file = ""
         for item_id in self._run_ids:
             self._set_row_status(item_id, self.ICON_QUEUED)
-        self._downloading = not speech_model.is_installed()
         self._action_label.setText("Preparing…")
         self._action_progress.setRange(0, 0)       # moves without a value
         self._progress.show()
@@ -297,14 +291,6 @@ class TranscriptionPage(BasePage):
 
     def _tick(self) -> None:
         self._elapsed_label.setText(clock(time.time() - self._started))
-        if self._downloading and not self._current_file:
-            if speech_model.is_installed():
-                self._downloading = False
-                self._action_label.setText("Preparing…")
-            else:
-                self._action_label.setText(
-                    f"Downloading the speech model, {speech_model.percent()}% "
-                    f"of {speech_model.SIZE_TEXT} (only the first time)")
 
     @Slot(str, float)
     def _on_progress(self, stage: str, percent: float) -> None:

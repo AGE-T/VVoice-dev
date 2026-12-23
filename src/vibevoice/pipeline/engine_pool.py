@@ -6,9 +6,8 @@ import logging
 import threading
 from typing import Callable, Optional
 
-from .adapters.silero_vad_engine import SileroVadEngine
-from .adapters.pyannote_speaker_engine import PyannoteSpeakerEngine
-from .adapters.passthrough_vad_engine import PassthroughVadEngine
+from .adapters.speech_engine import SileroVadEngine
+from .adapters.speaker_engine import PyannoteSpeakerEngine
 from .adapters.passthrough_alignment_engine import PassthroughAlignmentEngine
 from .adapters.passthrough_speaker_engine import PassthroughSpeakerEngine
 
@@ -98,8 +97,7 @@ class EnginePool:
                 self._fallback_errors[key] = (str(e), traceback.format_exc())
                 # Fall back to pass-through if available
                 if fallback_factory is not None:
-                    # Not cached: the next run tries the real engine again
-                    # (e.g. after a token was entered) and reports a failure.
+                    # Not cached: the next run tries the real engine again.
                     fb = fallback_factory()
                     if hasattr(fb, "initialize"):
                         fb.initialize()
@@ -135,7 +133,7 @@ class EnginePool:
         return cleaned or fallback_name
 
     def get_vad(self, mode: str, status_cb: Optional[StatusCallback] = None):
-        """Get the VAD engine (always Silero with pass-through fallback)."""
+        """Get the engine that finds speech. A failure raises."""
         key = self._key(mode, "vad")
         engine, impl = self._get_or_load(
             key,
@@ -143,8 +141,6 @@ class EnginePool:
             load_fn=lambda e: e.load(),
             status_cb=status_cb,
             engine_type="Silero VAD",
-            fallback_factory=PassthroughVadEngine,
-            fallback_name="pass-through",
         )
         return engine, impl
 

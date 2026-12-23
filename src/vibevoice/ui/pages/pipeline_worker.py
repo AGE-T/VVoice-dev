@@ -9,7 +9,7 @@ from PySide6.QtCore import QThread, Signal
 
 from ...pipeline.types import AsrOptions, CancelToken, PipelineProgress
 from ...pipeline.pipeline import Pipeline
-from ...pipeline.preprocessor import AudioPreprocessor
+from ...utils.media import RATE, load_audio
 from ...pipeline.engine_pool import engine_pool
 
 logger = logging.getLogger(__name__)
@@ -162,7 +162,7 @@ class PipelineWorker(QThread):
                     self.status.emit(f"Loading audio: {filename}")
                     self.progress.emit("Loading Audio", 0.0)
 
-                    audio, sr = AudioPreprocessor.load_file(filepath)
+                    audio = load_audio(filepath)
                     options = AsrOptions(
                         language=self._language,
                         task=(self._advanced_options or {}).get("task", "transcribe"),
@@ -171,7 +171,7 @@ class PipelineWorker(QThread):
                     # Run pipeline
                     transcript = self._pipeline.process_file(
                         audio=audio,
-                        sample_rate=sr,
+                        sample_rate=RATE,
                         options=options,
                         source_file=filename,
                         on_progress=self._on_progress,

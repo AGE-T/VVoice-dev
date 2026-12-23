@@ -1,4 +1,6 @@
 """Canary engine: everything around the model, with a stand-in for the model."""
+from types import SimpleNamespace as NS
+
 import numpy as np
 import pytest
 
@@ -11,24 +13,33 @@ from vibevoice.pipeline.engines import EngineRuntimeError
 from vibevoice.pipeline.types import AsrOptions, CancelToken
 
 
-class OutOfMemoryError(RuntimeError):
-    """Has the name of torch's own error."""
+class Model:
+    batch = 8
+
+    def shrink(self):
+        if self.batch == 1:
+            return False
+        self.batch //= 2
+        return True
+
+    def prompt(self, language, target):
+        return [1]
+
+    def write(self, pieces, prompt, limit, **extra):
+        return [NS(tokens=len(p)) for p in pieces]
 
 
 class Fake(CanaryAsrEngine):
     def __init__(self, fail_above=99):
         super().__init__()
-        self._model, self.batches, self.fail_above = object(), [], fail_above
+        self._model, self.batches, self.fail_above = Model(), [], fail_above
 
     def _detect_language(self, audio, chunks):
         return "hu"
 
-    def _free_memory(self):
-        pass
-
     def _run_batch(self, pieces, language, target):
         if len(pieces) > self.fail_above:
-            raise OutOfMemoryError("x")
+            raise RuntimeError("x")
         self.batches.append((len(pieces), language, target))
         # The first sample of every chunk names it.
         return [[{"text": f"w{int(p[0])}.", "start": 0.5, "end": 1.0, "confidence": 0.9}] for p in pieces]
@@ -127,14 +138,15 @@ def test_languages_match_the_registered_engine():
 
 def test_a_looping_piece_is_cut_and_keeps_its_times():
     class Looping(CanaryAsrEngine):
-        def _generate(self, pieces, language, target, **extra):
-            return None, [len(p) for p in pieces]
+        _model = Model()
+
+        def __init__(self): pass
 
         def _text(self, samples):
             return "le " * 40 if samples > 12 * SAMPLE_RATE else "rendes"
 
-        def _timed_words(self, pieces, inputs, tokens):
-            return [[{"text": self._text(len(p)), "start": 0.0, "end": 1.0, "confidence": 1.0}] for p in pieces]
+        def _timed_words(self, piece, written):
+            return [{"text": self._text(len(piece)), "start": 0.0, "end": 1.0, "confidence": 1.0}]
 
     words = Looping()._run_batch([np.ones(20 * SAMPLE_RATE, np.float32)], "hu", "hu")[0]
     assert [w["text"] for w in words] == ["rendes"] * len(words) and len(words) >= 2

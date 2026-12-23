@@ -211,16 +211,6 @@ def test_speaker_limits_do_not_linger(qapp, monkeypatch):
     assert (speaker._min_speakers, speaker._max_speakers) == (None, None)
 
 
-def test_clearing_the_model_folder_restores_the_default(window, tmp_path, monkeypatch):
-    from vibevoice.downloaders import huggingface_downloader as hd
-    monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
-    page, default = window._pages["settings"], hd.get_models_dir()
-    page._set_models_dir(str(tmp_path))
-    assert hd.get_models_dir() == tmp_path
-    page._set_models_dir("")
-    assert hd.get_models_dir() == default
-
-
 def test_translation_choice_reaches_the_engine(window, monkeypatch, tmp_path):
     from vibevoice.ui.pages import transcription_page as tp
     page, tasks = window._pages["transcription"], []
@@ -296,8 +286,15 @@ def test_a_missing_microphone_returns_to_idle(qapp, live, engines, monkeypatch):
 
 def test_the_report_of_the_computer_check(window):
     page = window._pages["diagnostics"]
-    ok = {"ok": True, "version": "1.0", "detail": "", "severity": "info"}
-    assert "Canary" in page._build_report_text({"Canary": ok, "passed": 1, "total": 1, "timestamp": 0})
+    page._on_checked("Microphone", False, "No microphone found")
+    assert "[!!] Microphone: No microphone found" in page._report()
+
+
+def test_missing_model_files_are_said(window, monkeypatch, tmp_path):
+    page = window._pages["transcription"]
+    monkeypatch.setenv("VIBEVOICE_MODELS", str(tmp_path))
+    page._update_action_state()
+    assert "Install it again" in page._hint.text() and not page._hint.isHidden()
 
 
 def test_only_the_open_page_is_highlighted(window):
@@ -305,3 +302,24 @@ def test_only_the_open_page_is_highlighted(window):
         window._navigate(key)
     lit = [k for k, b in window.sidebar._buttons.items() if "600" in b._text_label.styleSheet()]
     assert lit == ["settings"]
+
+
+def test_the_style_works_in_a_folder_with_accents(qapp, tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QLabel
+    from vibevoice import main
+    folder = tmp_path / "Tamás űrlap"
+    shutil.copytree(Path(main.__file__).parent / "ui", folder / "ui",
+                    ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+    monkeypatch.setattr(main, "__file__", str(folder / "main.py"))
+    try:
+        main.load_stylesheet(qapp)
+        label = QLabel("x")
+        label.setObjectName("cardValue")
+        label.ensurePolished()
+        assert label.font().pixelSize() == 14
+        assert not QImage("icons:arrow-down.svg").isNull()
+    finally:
+        qapp.setStyleSheet("")

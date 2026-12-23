@@ -2,7 +2,6 @@ import json
 
 import pytest
 
-from vibevoice.downloaders import huggingface_downloader
 from vibevoice.store import history, settings_store
 from vibevoice.store.json_file import load_json, save_json
 
@@ -13,7 +12,6 @@ def entry(i="1"):
 
 @pytest.fixture
 def files(tmp_path, monkeypatch):
-    monkeypatch.setattr(huggingface_downloader, "_TOKEN_FILE", tmp_path / "hf_token.txt")
     monkeypatch.setattr(history, "_HISTORY_FILE", tmp_path / "history.json")
     monkeypatch.setattr(settings_store, "_SETTINGS_FILE", tmp_path / "app_settings.json")
     return tmp_path
@@ -48,6 +46,6 @@ def test_settings_of_the_whisper_engines_are_migrated(files):
     assert s.get("asr_engine_id") is None and s.get("default_beam_size") is None
     assert s.get("default_language") == "auto" and s.get("theme") is None
     assert s.get("default_task") == "translate"
-    assert "hf_token" not in s.get_all() and (files / "hf_token.txt").read_text() == "hf_abc"
+    assert "hf_token" not in s.get_all()
     s.set("default_language", "hu")
     assert settings_store.SettingsStore().get("default_language") == "hu"

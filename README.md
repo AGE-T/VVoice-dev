@@ -1,7 +1,8 @@
 # VibeVoice Studio
 
 Offline speech-to-text for Windows with speaker labels. Files or live
-microphone in, text and subtitles out. Everything runs on your own NVIDIA card.
+microphone in, text and subtitles out. Everything runs on your own computer, and
+nothing is sent anywhere.
 
 [Magyar leírás](README_HU.md) · [Changes](CHANGELOG.md)
 
@@ -15,32 +16,26 @@ microphone in, text and subtitles out. Everything runs on your own NVIDIA card.
 - Saves Word, text, subtitle (SRT, VTT), CSV, Markdown and JSON files
 - Searchable history
 
-## Requirements
+## Install
 
-- Windows 10 or 11, Python 3.11 or 3.12
-- NVIDIA graphics card (there is no CPU mode); developed on an RTX 5070, 12 GB
-- About 15 GB of free disk space for the packages and models
-- FFmpeg for video files
+Run `VibeVoiceStudio_2.0.0_Setup.exe`. It has everything inside, the models too:
+no Python, no download, no account. It does not ask for administrator rights.
 
-## Start
+- Windows 10 (1903 or newer) or 11, 64-bit
+- 2.3 GB of disk space
+- A graphics card with DirectX 12. Developed and measured on an NVIDIA RTX 5070:
+  a 100-minute recording takes under 2 minutes. AMD and Intel cards should work
+  but have not been tried. Without a card the processor does the work; on the same
+  computer that takes about as long as the recording.
 
-Double-click `run.bat`. The first start creates a Python environment in `venv`
-and installs the packages; later starts only check that nothing is missing.
-The first transcription downloads the speech model;
-you can also do it in **Settings**.
-
-### Speaker labels
-
-Pyannote needs a free Hugging Face token: accept the terms of
-[speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
-and [segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0), then
-paste the token in Settings, under **Speaker recognition**, and press **Check**. Without it the app still
-transcribes, says so, and puts everything under one speaker.
+The installer is not signed, so Windows may warn about an unknown publisher.
+Uninstalling keeps your transcripts and settings (`%APPDATA%\VibeVoiceStudio`).
 
 ## Speech model
 
 Recognition is done by NVIDIA's [Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2)
-(3.9 GB, CC BY 4.0, commercial use allowed). Of the models measured here it made
+(CC BY 4.0, commercial use allowed),
+converted to ONNX in half precision (1.9 GB). Of the models measured here it made
 the fewest errors on live Hungarian speech.
 
 It knows 25 European languages: Bulgarian, Croatian, Czech, Danish, Dutch,
@@ -51,19 +46,31 @@ translate to English.
 
 ## How it works
 
-`Audio -> Silero VAD -> speech recognition -> Pyannote speakers -> export`
+`Audio -> Silero VAD -> Canary -> pyannote speakers -> export`, all in ONNX Runtime
+with DirectML. There is no PyTorch.
 
+- `src/vibevoice/native` - the models
 - `src/vibevoice/pipeline` - the stages and their order
-- `src/vibevoice/asr/engines/canary` - the speech engine
+- `src/vibevoice/asr/engines/canary` - languages, repeats, word times
 - `src/vibevoice/ui` - PySide6 interface
-- `src/vibevoice/store` - settings and history (`%APPDATA%\VibeVoiceStudio`)
+- `src/vibevoice/store` - settings and history
+- `tools/launcher` - `VibeVoice Studio.exe`: a small C program with Python inside
 
 ## Development
 
+With Python 3.11, and `vibevoice-models` in the project folder (from an
+installed copy, or made by `tools/convert_models.py`):
+
 ```powershell
-venv\Scripts\python -m pip install -r requirements-dev.txt
+python -m venv venv
+venv\Scripts\python -m pip install -r requirements.txt -r requirements-dev.txt
 venv\Scripts\python -m pytest
+.\run.bat
+venv\Scripts\python tools\build.py --setup
 ```
 
-`installer/vibevoice.iss` is not usable at the moment: it never installs its
-own Python. See [the audit](docs/AUDIT_2026-12.md).
+The last one builds `build\VibeVoice Studio\VibeVoice Studio.exe`, tries every
+step with it, and makes the installer. It needs Visual Studio 2022 (C++) and Inno
+Setup.
+
+Components made by others: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

@@ -1,8 +1,8 @@
 # VibeVoice Studio
 
 Internet nélkül működő beszédfelismerő Windowsra, beszélők szerinti bontással.
-Fájlból vagy élő mikrofonból készít szöveget és feliratot, a saját NVIDIA
-kártyádon.
+Fájlból vagy élő mikrofonból készít szöveget és feliratot. Minden a saját
+gépeden fut, semmit nem küld el.
 
 [English](README.md) · [Változások](CHANGELOG.md)
 
@@ -15,32 +15,26 @@ kártyádon.
 - Mentés Word, szöveg, felirat (SRT, VTT), CSV, Markdown és JSON formátumba
 - Kereshető előzmények
 
-## Mi kell hozzá?
+## Telepítés
 
-- Windows 10 vagy 11, Python 3.11 vagy 3.12
-- NVIDIA videokártya (processzoron nem fut); RTX 5070-en, 12 GB-tal készült
-- Kb. 15 GB szabad hely a csomagoknak és a modelleknek
-- Videókhoz FFmpeg
+Indítsd el a `VibeVoiceStudio_2.0.0_Setup.exe` fájlt. Minden benne van, a modellek
+is: nem kell Python, letöltés vagy regisztráció, és rendszergazdai jogot sem kér.
 
-## Indítás
+- 64 bites Windows 10 (1903 vagy újabb) vagy 11
+- 2,3 GB szabad hely
+- DirectX 12-es videokártya. NVIDIA RTX 5070-en készült: egy 100 perces felvétel
+  2 percnél rövidebb idő alatt kész. AMD és Intel kártyán is mennie kell, de ezt
+  még nem próbáltuk. Kártya nélkül a processzor dolgozik; ugyanezen a gépen ez
+  nagyjából annyi ideig tart, mint maga a felvétel.
 
-Kattints duplán a `run.bat` fájlra. Az első indítás létrehozza a `venv` mappát
-és telepíti a csomagokat, a későbbiek már csak a hiányzókat keresik. A
-beszédmodellt az első leiratozás tölti le, vagy előre a **Settings** oldal.
-
-### Beszélők felismerése
-
-A Pyannote-hoz ingyenes Hugging Face token kell: fogadd el a
-[speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
-és a [segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
-feltételeit, majd illeszd be a tokent a Settings oldal **Speaker recognition**
-részébe, és nyomd meg a **Check** gombot. Token nélkül is van leirat, de minden egyetlen beszélő
-alá kerül, és ezt a program jelzi.
+A telepítő nincs aláírva, ezért a Windows ismeretlen kiadóra figyelmeztethet.
+Eltávolításkor a leiratok és a beállítások megmaradnak (`%APPDATA%\VibeVoiceStudio`).
 
 ## Beszédmodell
 
 A felismerést az NVIDIA [Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2)
-modellje végzi (3,9 GB, CC BY 4.0 licenc, kereskedelmi célra is használható). Az
+modellje végzi (CC BY 4.0 licenc, kereskedelmi célra is használható), ONNX
+formátumban, fél pontossággal (1,9 GB). Az
 itt kimért modellek közül ez hibázott a legkevesebbet élő magyar beszéden.
 
 25 európai nyelvet ismer: angol, bolgár, cseh, dán, észt, finn, francia, görög,
@@ -50,10 +44,18 @@ egyetlen nyelvvel számol. Angolra fordítani is tud.
 
 ## Fejlesztés
 
+Python 3.11 kell hozzá, és a `vibevoice-models` mappa a projektben (egy telepített
+példányból, vagy a `tools/convert_models.py` készíti el):
+
 ```powershell
-venv\Scripts\python -m pip install -r requirements-dev.txt
+python -m venv venv
+venv\Scripts\python -m pip install -r requirements.txt -r requirements-dev.txt
 venv\Scripts\python -m pytest
+.\run.bat
+venv\Scripts\python tools\build.py --setup
 ```
 
-Az `installer/vibevoice.iss` telepítő jelenleg nem használható, lásd
-[az átvizsgálást](docs/AUDIT_2026-12.md).
+Az utolsó parancs elkészíti az exét és a telepítőt, és közben minden lépést
+kipróbál. Visual Studio 2022 (C++) és Inno Setup kell hozzá.
+
+Mások munkái a programban: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

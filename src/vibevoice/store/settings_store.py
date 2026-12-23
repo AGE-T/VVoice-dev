@@ -46,19 +46,11 @@ class SettingsStore:
         saved = load_json(_SETTINGS_FILE, {})
         # Version 4: only the options that do something are left.
         if saved.get("settings_version", 1) < 4:
-            self._keep_token(saved.get("hf_token", ""))
             saved = {k: v for k, v in saved.items() if k in _DEFAULTS}
             if saved.get("default_language", "auto") not in ("auto", *_languages()):
                 saved["default_language"] = "auto"
             saved["settings_version"] = 4
         self._data.update(saved)
-
-    @staticmethod
-    def _keep_token(token: str) -> None:
-        """The Hugging Face token has its own file."""
-        from ..downloaders import huggingface_downloader as hub
-        if token and not hub._TOKEN_FILE.exists():
-            hub.save_hf_token(token)
 
     def _save(self) -> None:
         try:

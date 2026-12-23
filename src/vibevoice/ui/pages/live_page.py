@@ -23,7 +23,6 @@ from .base_page import BasePage
 from .transcription_page import fill_languages
 from ..widgets.transcript_panel import TranscriptPanel
 from ... import transcript as tr
-from ...downloaders import speech_model
 from ...audio import WaveformModel, WaveformWidget
 
 logger = logging.getLogger(__name__)
@@ -549,21 +548,12 @@ class LiveTranscribeWorker(QThread):
 
     def run(self):
         import logging
-        import warnings
         from ...pipeline.types import AsrOptions, CancelToken
         from ...pipeline.pipeline import Pipeline
         from ...pipeline.engine_pool import engine_pool
 
         logger = logging.getLogger(__name__)
         self._running = True
-
-        # Suppress noisy warnings that flood the console (which can cause
-        # the run.bat console window to steal focus on Windows):
-        # - torchcodec UserWarning (we use in-memory audio, not file decoding)
-        # - transformers "pipelines sequentially" (we know, it's fine)
-        warnings.filterwarnings("ignore", message=".*torchcodec.*", category=UserWarning)
-        warnings.filterwarnings("ignore", message=".*pipelines sequentially.*")
-        warnings.filterwarnings("ignore", message=".*chunk_length_s.*")
 
         # Status callback that forwards to the UI
         def on_status(msg: str):
@@ -1502,11 +1492,6 @@ class LivePage(BasePage):
     def _update_elapsed(self):
         # The model counts what was really recorded, without the pauses.
         self._elapsed_label.setText(tr.clock(self._waveform_model.duration))
-        if self._capture_worker.isRunning() or speech_model.is_installed():
-            return
-        self._status_label.setText(
-            f"Downloading the speech model, {speech_model.percent()}% of "
-            f"{speech_model.SIZE_TEXT} (only the first time)")
 
     def refresh(self):
         worker = self._capture_worker

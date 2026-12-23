@@ -18,7 +18,12 @@ dist/
 !/README.md
 !/README_HU.md
 !/CHANGELOG.md
+!/THIRD_PARTY_LICENSES.md
 !/requirements.txt
 !/requirements-dev.txt
 vibevoice-diagnostics-*.txt
 unins000.*
+
+# Built by tools/convert_models.py and tools/build.py
+/vibevoice-models/
+/build/
