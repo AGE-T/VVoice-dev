@@ -48,5 +48,5 @@ from vibevoice.native import speakers
 speakers.diarize(load_audio(path), *engines[3][0]._models)      # also when no word was found
 for name, *_ in FORMATS:
     render(name, "a", [{"start": 0.0, "end": 1.0, "text": "szöveg", "speaker": "Speaker 1", "words": []}])
-print("The application folder works:", len(result.segments), "segments from artificial sound")
+print("The application folder works:", len(result.segments), "segments from artificial sound", flush=True)
 os._exit(0)
