@@ -1,0 +1,1 @@
+"""VibeVoice Studio — Pipeline Adapters"""
