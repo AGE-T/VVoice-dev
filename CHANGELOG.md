@@ -6,6 +6,8 @@
 - Normal Hungarian speech no longer triggers Whisper's repeated retries
   (compression threshold 1.35 -> 2.4; the old saved value is migrated).
 - Audio over 30 minutes is cut at a pause, without lost or doubled text.
+- The "previous text as context" switch now has an effect, and is on by default:
+  without it Whisper Turbo skips sentences in long recordings.
 - Cancel works during recognition.
 - CrisperWhisper detects the language instead of assuming English, and returns
   sentence-sized segments with real times.
