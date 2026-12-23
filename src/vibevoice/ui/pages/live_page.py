@@ -14,13 +14,14 @@ import time
 import numpy as np
 from typing import Optional
 
-from PySide6.QtCore import Qt, QThread, Signal, QTimer, Slot
+from PySide6.QtCore import QThread, Signal, QTimer, Slot
 from PySide6.QtWidgets import (
     QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QWidget,
 )
 
 from .base_page import BasePage
 from .transcription_page import fill_languages
+from ..widgets.bar_button import BarButton
 from ..widgets.transcript_panel import TranscriptPanel
 from ... import transcript as tr
 from ...audio import WaveformModel, WaveformWidget
@@ -913,18 +914,14 @@ class LivePage(BasePage):
 
         row = QHBoxLayout()
         row.setSpacing(10)
-        self._start_btn = QPushButton("Start recording")
-        self._start_btn.setObjectName("start_btn")
+        self._start_btn = BarButton("Start recording", "mic", "start_btn")
         self._start_btn.clicked.connect(self._on_start)
-        self._pause_btn = QPushButton("Pause")
+        self._pause_btn = BarButton("Pause", "pause")
         self._pause_btn.clicked.connect(self._on_pause)
-        self._stop_btn = QPushButton("Stop && save")
-        self._stop_btn.setObjectName("stop_btn")
+        self._stop_btn = BarButton("Stop && save", "square", "stop_btn")
         self._stop_btn.clicked.connect(lambda: self._on_stop())
         for b in (self._start_btn, self._stop_btn, self._pause_btn):
-            b.setCursor(Qt.PointingHandCursor)
             row.addWidget(b)
-        self._pause_btn.setMinimumHeight(36)
         self._elapsed_label = QLabel()
         self._elapsed_label.setObjectName("elapsed")
         row.addWidget(self._elapsed_label)
@@ -950,7 +947,7 @@ class LivePage(BasePage):
 
         self._panel = TranscriptPanel(
             self.ctx, "The text appears here while you speak. "
-                      "Who said what is worked out when you stop.")
+                      "Who said what is worked out when you stop.", row)
         self._transcript_edit = self._panel.text
         self.content_layout.addWidget(self._panel, 1)
 
@@ -976,6 +973,7 @@ class LivePage(BasePage):
             b.setVisible(recording)
             b.setEnabled(recording)
         self._pause_btn.setText("Pause")
+        self._pause_btn.show_icon("pause")
         self._options.setEnabled(not recording)
         self._play_btn.setVisible(not recording)
 
@@ -1137,10 +1135,12 @@ class LivePage(BasePage):
         if self._capture_worker.is_paused:
             self._capture_worker.resume()
             self._pause_btn.setText("Pause")
+            self._pause_btn.show_icon("pause")
             self._status_label.setText("Listening. Speak into the microphone.")
         else:
             self._capture_worker.pause()
             self._pause_btn.setText("Continue")
+            self._pause_btn.show_icon("play")
             self._status_label.setText("Paused. Nothing is recorded now.")
 
     @Slot()

@@ -27,9 +27,9 @@ _cache: dict = {}
 
 
 def _colorize_svg(svg_content: str, color: str) -> str:
-    """Replace stroke color in SVG content."""
-    # Lucide SVGs use stroke="currentColor"
-    svg_content = svg_content.replace('stroke="currentColor"', f'stroke="{color}"')
+    """Replace the colour of lines and fills in SVG content."""
+    # Lucide SVGs use "currentColor"
+    svg_content = svg_content.replace('"currentColor"', f'"{color}"')
     return svg_content
 
 

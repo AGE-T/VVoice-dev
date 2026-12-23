@@ -325,3 +325,13 @@ def test_the_style_works_in_a_folder_with_accents(qapp, tmp_path, monkeypatch):
         assert not QImage("icons:arrow-down.svg").isNull()
     finally:
         qapp.setStyleSheet("")
+
+
+def test_the_buttons_are_in_one_row_on_both_pages(window):
+    for key in ("transcription", "live"):
+        window._navigate(key)
+        window.show()
+        page = window._pages[key]
+        row = [page._start_btn, page._panel.copy_button, page._panel.save_button]
+        tops = {b.mapTo(page, b.rect().topLeft()).y() for b in row}
+        assert len(tops) == 1 and len({b.height() for b in row}) == 1, key

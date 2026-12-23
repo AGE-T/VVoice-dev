@@ -22,7 +22,8 @@
 
 ### New look
 - The colours, fonts and buttons of GUINEO: dark panels over a coloured
-  background, lavender for what is chosen, orange for the main button.
+  background, lavender for what is chosen, orange for the main button. Files and
+  Live have the same row of buttons.
 
 ### New speech engine
 - NVIDIA Canary 1B v2 is the only speech engine. It made the fewest errors on

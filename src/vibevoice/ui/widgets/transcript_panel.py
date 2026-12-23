@@ -7,10 +7,11 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QTextEdit, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QMessageBox, QScrollArea, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from ... import transcript as tr
+from .bar_button import BarButton
 
 
 class SaveDialog(QDialog):
@@ -60,7 +61,8 @@ class TranscriptPanel(QWidget):
 
     renamed = Signal()
 
-    def __init__(self, ctx, placeholder: str = ""):
+    def __init__(self, ctx, placeholder: str = "", bar: QHBoxLayout | None = None):
+        """`bar` is a row of the page that gets the buttons; without it the panel has its own."""
         super().__init__()
         self.ctx = ctx
         self.entry = None
@@ -70,19 +72,22 @@ class TranscriptPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
 
-        bar = QHBoxLayout()
+        own_bar = bar is None
+        if own_bar:
+            bar = QHBoxLayout()
+        bar.setSpacing(10)
         self.summary = QLabel()
         self.summary.setObjectName("caption")
         self.summary.setWordWrap(True)
         bar.addWidget(self.summary, 1)
-        self.copy_button = QPushButton("Copy text")
+        self.copy_button = BarButton("Copy text", "copy")
         self.copy_button.clicked.connect(self.copy)
-        self.save_button = QPushButton("Save as…")
+        self.save_button = BarButton("Save as…", "save")
         self.save_button.clicked.connect(self.save)
-        for b in (self.copy_button, self.save_button):
-            b.setCursor(Qt.PointingHandCursor)
-            bar.addWidget(b)
-        layout.addLayout(bar)
+        bar.addWidget(self.copy_button)
+        bar.addWidget(self.save_button)
+        if own_bar:
+            layout.addLayout(bar)
 
         row = QHBoxLayout()
         row.setSpacing(12)

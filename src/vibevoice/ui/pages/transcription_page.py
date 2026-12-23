@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 
 from .base_page import BasePage
 from .pipeline_worker import PipelineWorker
+from ..widgets.bar_button import BarButton
 from ..widgets.transcript_panel import TranscriptPanel
 from ...native.runtime import missing_files
 from ...store.history import HistoryEntry
@@ -118,16 +119,18 @@ class TranscriptionPage(BasePage):
         row.addWidget(self._translate_check)
         row.addStretch()
 
-        self._start_btn = QPushButton("Start")
-        self._start_btn.setObjectName("start_btn")
-        self._start_btn.setCursor(Qt.PointingHandCursor)
-        self._start_btn.clicked.connect(self._on_start_clicked)
-        row.addWidget(self._start_btn)
-        self._cancel_btn = QPushButton("Cancel")
-        self._cancel_btn.setMinimumHeight(36)
-        self._cancel_btn.clicked.connect(self._on_cancel_clicked)
-        row.addWidget(self._cancel_btn)
         self.content_layout.addLayout(row)
+
+        # The same row as on the Live page; the panel adds its buttons to it.
+        self._bar = QHBoxLayout()
+        self._bar.setSpacing(10)
+        self._start_btn = BarButton("Start", "play", "start_btn")
+        self._start_btn.clicked.connect(self._on_start_clicked)
+        self._bar.addWidget(self._start_btn)
+        self._cancel_btn = BarButton("Cancel", "x", "stop_btn")
+        self._cancel_btn.clicked.connect(self._on_cancel_clicked)
+        self._bar.addWidget(self._cancel_btn)
+        self.content_layout.addLayout(self._bar)
 
         self._hint = QLabel()
         self._hint.setObjectName("caption")
@@ -158,7 +161,7 @@ class TranscriptionPage(BasePage):
         self._result_selector.currentIndexChanged.connect(self._on_result_selected)
         self._result_selector.hide()
         self.content_layout.addWidget(self._result_selector)
-        self._panel = TranscriptPanel(self.ctx, "The text appears here.")
+        self._panel = TranscriptPanel(self.ctx, "The text appears here.", self._bar)
         self.content_layout.addWidget(self._panel, 1)
 
     # ---- queue ---------------------------------------------------------
