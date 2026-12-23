@@ -690,7 +690,7 @@ class SettingsPage(BasePage):
 
         # Condition on previous tokens.
         self._cond_prev_check = QCheckBox(
-            "Condition on previous tokens (improves consistency at chunk boundaries)"
+            "Use the previous text as context (off: sentences may be skipped)"
         )
         self._cond_prev_check.toggled.connect(
             lambda v: self._save("default_condition_on_prev_tokens", v)
@@ -876,7 +876,7 @@ class SettingsPage(BasePage):
 
         # Checkboxes.
         self._word_ts_check.setChecked(bool(s.get("default_word_timestamps", False)))
-        self._cond_prev_check.setChecked(bool(s.get("default_condition_on_prev_tokens", False)))
+        self._cond_prev_check.setChecked(bool(s.get("default_condition_on_prev_tokens", True)))
         self._cpu_fallback_check.setChecked(bool(s.get("cpu_fallback", False)))
         self._auto_updates_check.setChecked(bool(s.get("auto_updates", False)))
         self._telemetry_check.setChecked(bool(s.get("telemetry", False)))

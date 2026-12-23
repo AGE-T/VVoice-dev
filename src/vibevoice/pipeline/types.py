@@ -226,7 +226,8 @@ class AsrOptions:
     chunk_length_s: int = 30          # Whisper receptive field is 30s (reserved)
     batch_size: int = 1               # parallel chunks (reserved, 1=safest)
     word_timestamps: bool = True      # faster-whisper default (needed for M2)
-    condition_on_prev_tokens: bool = False
+    # Off, Whisper Turbo skips whole sentences in long recordings.
+    condition_on_prev_tokens: bool = True
     compression_ratio_threshold: float = 2.4
     no_speech_threshold: float = 0.6
     logprob_threshold: float = -1.0

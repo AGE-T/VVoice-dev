@@ -43,3 +43,18 @@ def test_old_threshold_default_is_replaced(files):
     f.write_text('{"default_compression_ratio_threshold": 1.35, "default_beam_size": 2}', encoding="utf-8")
     s = settings_store.SettingsStore()
     assert s.get("default_compression_ratio_threshold") == 2.4 and s.get("default_beam_size") == 2
+
+
+def test_old_context_switch_is_turned_on_once(files):
+    f = files / "app_settings.json"
+    f.write_text('{"default_condition_on_prev_tokens": false}', encoding="utf-8")
+    s = settings_store.SettingsStore()
+    assert s.get("default_condition_on_prev_tokens") is True
+    s.set("default_condition_on_prev_tokens", False)   # a choice made now is kept
+    assert settings_store.SettingsStore().get_all()["default_condition_on_prev_tokens"] is False
+
+
+def test_context_is_on_by_default_everywhere():
+    from vibevoice.pipeline.types import AsrOptions
+    assert AsrOptions().condition_on_prev_tokens is True
+    assert settings_store._DEFAULTS["default_condition_on_prev_tokens"] is True

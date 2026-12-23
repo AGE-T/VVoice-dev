@@ -118,7 +118,7 @@ class AsrTranscribeOptions:
     chunk_length_s: int = 30
     batch_size: int = 1
     word_timestamps: bool = False
-    condition_on_prev_tokens: bool = False
+    condition_on_prev_tokens: bool = True
     compression_ratio_threshold: float = 1.35
     no_speech_threshold: float = 0.6
     logprob_threshold: float = -1.0

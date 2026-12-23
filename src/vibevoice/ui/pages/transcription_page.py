@@ -1118,9 +1118,9 @@ class TranscriptionPage(BasePage):
         # Condition on previous tokens
         cond_label = QLabel("Condition on prev tokens:")
         cond_label.setToolTip(
-            "Pass the previous chunk's output as context for the next chunk.\n"
-            "Reduces hallucinations and repetition in long audio.\n"
-            "Slightly slower. Default: off."
+            "Use the previous text as context for the next part.\n"
+            "Without it, whole sentences can be missing from long recordings.\n"
+            "Slightly slower. Default: on."
         )
         layout.addWidget(cond_label, row, 0)
         self._cond_check = QCheckBox("Enable")
@@ -1250,7 +1250,7 @@ class TranscriptionPage(BasePage):
         self._chunk_spin.setValue(30)
         self._batch_spin.setValue(1)
         self._word_ts_check.setChecked(False)
-        self._cond_check.setChecked(False)
+        self._cond_check.setChecked(True)
         self._comp_spin.setValue(2.4)
         self._ns_spin.setValue(0.6)
         self._lp_spin.setValue(-1.0)
@@ -1285,7 +1285,7 @@ class TranscriptionPage(BasePage):
         self._chunk_spin.setValue(int(s.get("default_chunk_length_s", 30)))
         self._batch_spin.setValue(int(s.get("default_batch_size", 1)))
         self._word_ts_check.setChecked(bool(s.get("default_word_timestamps", False)))
-        self._cond_check.setChecked(bool(s.get("default_condition_on_prev_tokens", False)))
+        self._cond_check.setChecked(bool(s.get("default_condition_on_prev_tokens", True)))
         self._comp_spin.setValue(float(s.get("default_compression_ratio_threshold", 2.4)))
         self._ns_spin.setValue(float(s.get("default_no_speech_threshold", 0.6)))
         self._lp_spin.setValue(float(s.get("default_logprob_threshold", -1.0)))
@@ -1452,7 +1452,7 @@ class TranscriptionPage(BasePage):
             # assignment REQUIRES word timestamps, regardless of the UI
             # checkbox state.
             "word_timestamps": True,
-            "condition_on_prev_tokens": ws.get("default_condition_on_prev_tokens", False),
+            "condition_on_prev_tokens": ws.get("default_condition_on_prev_tokens", True),
             "compression_ratio_threshold": ws.get("default_compression_ratio_threshold", 2.4),
             "no_speech_threshold": ws.get("default_no_speech_threshold", 0.6),
             "logprob_threshold": ws.get("default_logprob_threshold", -1.0),

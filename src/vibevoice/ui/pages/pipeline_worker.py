@@ -214,7 +214,7 @@ class PipelineWorker(QThread):
                         chunk_length_s=adv.get("chunk_length_s", 30),
                         batch_size=adv.get("batch_size", 1),
                         word_timestamps=adv.get("word_timestamps", True),
-                        condition_on_prev_tokens=adv.get("condition_on_prev_tokens", False),
+                        condition_on_prev_tokens=adv.get("condition_on_prev_tokens", True),
                         compression_ratio_threshold=adv.get("compression_ratio_threshold", 2.4),
                         no_speech_threshold=adv.get("no_speech_threshold", 0.6),
                         logprob_threshold=adv.get("logprob_threshold", -1.0),

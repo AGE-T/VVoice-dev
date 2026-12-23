@@ -14,6 +14,7 @@ _CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "VibeVoiceStudio"
 _SETTINGS_FILE = _CONFIG_DIR / "app_settings.json"
 
 _DEFAULTS: dict[str, Any] = {
+    "settings_version": 2,
     "theme": "dark", "ui_language": "en",
     "download_location": "", "model_cache_location": "",
     "default_model_id": "", "default_language": "auto",
@@ -22,7 +23,7 @@ _DEFAULTS: dict[str, Any] = {
     "default_task": "transcribe", "default_beam_size": 1,
     "default_temperature": "0.0,0.2,0.4,0.6,0.8,1.0",
     "default_chunk_length_s": 30, "default_batch_size": 1,
-    "default_word_timestamps": False, "default_condition_on_prev_tokens": False,
+    "default_word_timestamps": False, "default_condition_on_prev_tokens": True,
     "default_compression_ratio_threshold": 2.4,
     "default_no_speech_threshold": 0.6, "default_logprob_threshold": -1.0,
     # 224 — the safe max. Whisper's hard limit is 448 total (prompt + generated).
@@ -46,7 +47,13 @@ class SettingsStore:
         self._load()
 
     def _load(self) -> None:
-        self._data.update(load_json(_SETTINGS_FILE, {}))
+        saved = load_json(_SETTINGS_FILE, {})
+        # Before version 2 this switch had no effect: the context was always on.
+        # A saved "off" was the default, not a choice that anyone saw working.
+        if saved.get("settings_version", 1) < 2:
+            saved["default_condition_on_prev_tokens"] = True
+            saved["settings_version"] = 2
+        self._data.update(saved)
         # 1.35 was the old default. Normal speech exceeds it, so Whisper redid
         # about half of the segments with random sampling.
         if self._data.get("default_compression_ratio_threshold") == 1.35:
