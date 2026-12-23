@@ -10,9 +10,9 @@ microphone in, text and subtitles out. Everything runs on your own NVIDIA card.
 - Transcribes audio and video files, one by one or as a queue
 - Live transcription from the microphone; the recording is kept in
   `Music\VibeVoice Studio`
-- Tells speakers apart (Speaker 1, Speaker 2, ...)
+- Tells speakers apart; they can be renamed or joined
 - Word-level times
-- Exports TXT, SRT, VTT, JSON, CSV, Markdown and DOCX
+- Saves Word, text, subtitle (SRT, VTT), CSV, Markdown and JSON files
 - Searchable history
 
 ## Requirements
@@ -26,14 +26,15 @@ microphone in, text and subtitles out. Everything runs on your own NVIDIA card.
 
 Double-click `run.bat`. The first start creates a Python environment in `venv`
 and installs the packages; later starts only check that nothing is missing.
-Download the speech model on the **Downloads** page.
+The first transcription downloads the speech model;
+you can also do it in **Settings**.
 
 ### Speaker labels
 
 Pyannote needs a free Hugging Face token: accept the terms of
 [speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
 and [segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0), then
-paste the token in Settings and press **Test Token**. Without it the app still
+paste the token in Settings, under **Speaker recognition**, and press **Check**. Without it the app still
 transcribes, says so, and puts everything under one speaker.
 
 ## Speech model

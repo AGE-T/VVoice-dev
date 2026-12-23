@@ -10,7 +10,26 @@
   again.
 - The progress bar moves during recognition.
 
+### Simpler interface
+- Four pages instead of ten: Files, Live, History, Settings. The computer check
+  and the licenses open from Settings.
+- The transcript looks the same everywhere: paragraphs by speaker with times,
+  and one "Save as..." and "Copy text" button. Speakers can be renamed or joined;
+  the names are kept in the History.
+- Live: "Surroundings" (quiet, normal, noisy) and "New text appears" replace the
+  chunking, threshold and duration numbers. When somebody speaks without a pause,
+  text appears after 10, 20 or 30 seconds; it was always 30.
+- Files: one "Speakers" choice replaces the minimum and maximum; one progress bar
+  per file; the model download shows how far it is.
+- Settings that did nothing are gone (theme, interface language, GPU choice, CPU
+  fallback, FFmpeg path, updates, telemetry, default export format and folder).
+
 ### Fixed
+- Live: the chosen microphone is used; it always recorded from the default one.
+  The list is refreshed, and headsets are listed. A missing microphone gives a
+  clear message.
+- "Reopen" in the History showed nothing; the transcript now opens there.
+- CSV files show accents correctly in Excel.
 - Cancel works during recognition.
 - A failed Pyannote load is retried and reported on every run.
 - Live: minimising or changing page no longer stops the recording; closing the
@@ -30,6 +49,8 @@
   changes the global pip settings at every start.
 
 ### Removed
+- PDF export: it needed a package that was never installed. Word can save as PDF.
+- Fixed-interval recognition and automatic pause on the Live page.
 - Faster-Whisper (Large V3 Turbo) and CrisperWhisper, with the engine selector
   and the options that only they had (beam size, temperature, thresholds,
   hotwords, verbatim/intended, model size). Saved settings are migrated.

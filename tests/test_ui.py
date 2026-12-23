@@ -190,13 +190,12 @@ def test_speaker_limits_do_not_linger(qapp, monkeypatch):
 
 
 def test_clearing_the_model_folder_restores_the_default(window, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QLineEdit
     from vibevoice.downloaders import huggingface_downloader as hd
     monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
     page, default = window._pages["settings"], hd.get_models_dir()
-    page._apply_models_dir(QLineEdit(str(tmp_path)))
+    page._set_models_dir(str(tmp_path))
     assert hd.get_models_dir() == tmp_path
-    page._apply_models_dir(QLineEdit(""))
+    page._set_models_dir("")
     assert hd.get_models_dir() == default
 
 
@@ -218,3 +217,69 @@ def test_offered_languages_are_those_of_the_model():
     from vibevoice.asr.engines.canary.engine import LANGUAGES
     from vibevoice.ui.pages.transcription_page import LANGUAGE_CODES
     assert set(LANGUAGE_CODES) == {"auto", *LANGUAGES}
+
+
+def test_a_name_given_to_a_speaker_is_kept(window):
+    from vibevoice.store.history import HistoryStore
+    page, history = window._pages["transcription"], window._pages["history"]
+    page._on_pipeline_file_done("names.mp3", "x", [
+        {"start": 0.0, "end": 1.0, "text": "Igen.", "speaker": "Speaker 1"}], {})
+    page._panel._names["Speaker 1"].setText("Anna")
+    page._panel.apply_names()
+    assert "Anna" in page._panel.text.toPlainText()
+    assert HistoryStore().get_all()[0].speaker_names == {"Speaker 1": "Anna"}   # on disk
+    history.refresh()
+    history._table.selectRow(0)
+    assert "Anna" in history._panel.text.toPlainText()
+    history._search.setText("anna")
+    assert history._table.rowCount() == 1
+    history._search.clear()
+
+
+def test_saving_a_transcript(window, monkeypatch, tmp_path):
+    from vibevoice.ui.widgets import transcript_panel as panel
+    page, target = window._pages["transcription"], tmp_path / "out.srt"
+    page._on_pipeline_file_done("a.mp3", "x", [
+        {"start": 0.0, "end": 1.0, "text": "Igen.", "speaker": None}], {})
+    def choose(dialog):
+        dialog.format.setCurrentIndex(dialog.format.findData("srt"))
+        dialog.accept()
+        return True
+    monkeypatch.setattr(panel.SaveDialog, "exec", choose)
+    monkeypatch.setattr(panel.QFileDialog, "getSaveFileName", lambda *a: (str(target), ""))
+    page._panel.save()
+    assert target.read_text("utf-8").splitlines()[2] == "Igen."
+    assert page.ctx.settings.get("export_format") == "srt"
+
+
+def test_the_live_choices_reach_the_microphone(qapp, live, engines):
+    live._device_combo.addItem("Test microphone", 7)
+    live._device_combo.setCurrentIndex(live._device_combo.count() - 1)
+    live._room_combo.setCurrentIndex(live._room_combo.findText("Noisy place"))
+    live._pace_combo.setCurrentIndex(0)
+    record(qapp, live)
+    w = live._capture_worker
+    live._on_stop()
+    assert (w._device, w._silence_threshold, w._pause_duration_ms, w._max_chunk_duration_s) == (7, 0.04, 400, 10)
+    assert live.ctx.settings.get("live_silence_threshold") == 0.04
+
+
+def test_a_missing_microphone_returns_to_idle(qapp, live, engines, monkeypatch):
+    monkeypatch.setattr(lp.LiveCaptureWorker, "run", lambda self: self.error.emit("no device"))
+    live._on_start()
+    pump(qapp, lambda: not live._is_recording)
+    assert live._start_btn.isEnabled() and "Connect one" in live._status_label.text()
+    live._transcribe_worker.wait(1000)
+
+
+def test_the_report_of_the_computer_check(window):
+    page = window._pages["diagnostics"]
+    ok = {"ok": True, "version": "1.0", "detail": "", "severity": "info"}
+    assert "Canary" in page._build_report_text({"Canary": ok, "passed": 1, "total": 1, "timestamp": 0})
+
+
+def test_only_the_open_page_is_highlighted(window):
+    for key in ("live", "history", "settings"):
+        window._navigate(key)
+    lit = [k for k, b in window.sidebar._buttons.items() if "600" in b._text_label.styleSheet()]
+    assert lit == ["settings"]

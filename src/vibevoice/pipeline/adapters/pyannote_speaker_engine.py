@@ -146,7 +146,7 @@ class PyannoteSpeakerEngine(SpeakerEngine):
                     "HuggingFace token not found.\n\n"
                     "You set a token in Settings, but it was not found by the engine.\n"
                     "Possible causes:\n"
-                    "1. The token was not saved properly — go to Settings → Storage → HuggingFace Token\n"
+                    "1. The token was not saved properly — go to Settings, Speaker recognition\n"
                     "2. You need to restart the app after saving the token\n"
                     "3. The token file is not readable\n\n"
                     "Also make sure you accepted the model conditions at:\n"
@@ -604,7 +604,7 @@ class PyannoteSpeakerEngine(SpeakerEngine):
 
         logger.warning(
             "Pyannote token: NOT FOUND in any source. To fix:\n"
-            "  1. Open Settings → HuggingFace Token\n"
+            "  1. Open Settings, Speaker recognition\n"
             "  2. Paste your token (starts with hf_...)\n"
             "  3. Press Tab or click outside the field (triggers save)\n"
             "  4. RESTART the app (engine reads token at startup)\n"

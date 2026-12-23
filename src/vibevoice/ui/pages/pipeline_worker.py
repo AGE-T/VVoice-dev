@@ -235,14 +235,7 @@ class PipelineWorker(QThread):
             self.file_error.emit("pipeline", str(e))
             self.finished_all.emit()
         finally:
-            # NOTE: We do NOT unload engines here. The EnginePool caches them
-            # for reuse on the next pipeline run. This saves 3-5 seconds of
-            # model loading on every run after the first.
-            #
-            # Engines are only unloaded when:
-            # 1. The user clicks "Clear Cache" in Downloads page
-            # 2. The app exits
-            # 3. A cached engine fails is_ready() check (auto-reload on next run)
+            # The engines stay loaded for the next run. Settings can free them.
             self._pipeline = None
 
     def _emit_status(self, message: str) -> None:

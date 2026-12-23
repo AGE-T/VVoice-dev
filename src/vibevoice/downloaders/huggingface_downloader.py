@@ -83,10 +83,7 @@ def is_model_cached(repo_id: str) -> bool:
     2. HuggingFace default cache (~/.cache/huggingface/hub/models--org--model/)
        - used by Pipeline.from_pretrained() and Wav2Vec2ForCTC.from_pretrained()
 
-    This is necessary because the pipeline engines (Pyannote, wav2vec2, Whisper)
-    load models via from_pretrained() which uses the HF cache, NOT the VibeVoice
-    cache. Without checking the HF cache, the Downloads page would always show
-    "Not downloaded" even after the model was loaded successfully.
+    Pyannote loads through the Hugging Face cache, not through ours.
     """
     # 1. Check VibeVoice cache
     p = get_model_path(repo_id)

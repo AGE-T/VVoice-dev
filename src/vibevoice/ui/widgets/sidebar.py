@@ -15,16 +15,10 @@ from PySide6.QtWidgets import (
 from ..icons import get_icon, COLOR_INACTIVE, COLOR_ACTIVE
 
 PAGES = [
-    ("home",          "Home",          "home",          "Dashboard — system overview & quick actions"),
-    ("transcription", "Transcription", "mic",           "Batch transcription — drag, drop, transcribe"),
-    ("live",          "Live",          "radio",         "Real-time microphone transcription"),
-    ("models",        "Models",        "package",       "Model manager — install, remove, verify"),
-    ("downloads",     "Downloads",     "download",      "Active downloads — pause, resume, retry"),
-    ("export",        "Export",        "file-output",   "Export transcripts — TXT, DOCX, SRT, JSON…"),
-    ("history",       "History",       "clock",         "Past transcription jobs — search, re-open"),
-    ("settings",      "Settings",      "settings",      "Application settings — theme, paths, defaults"),
-    ("diagnostics",   "Diagnostics",   "stethoscope",   "System health — GPU, CUDA, dependencies"),
-    ("about",         "About",         "info",          "About VibeVoice Studio"),
+    ("transcription", "Files", "file-output", "Turn recordings and videos into text"),
+    ("live", "Live", "mic", "Speak, and read the text as you go"),
+    ("history", "History", "clock", "Every finished transcript"),
+    ("settings", "Settings", "settings", ""),
 ]
 
 ICON_SIZE = 18
@@ -39,6 +33,8 @@ class NavButton(QPushButton):
         self._icon_name = icon_name
         self.setObjectName("navButton")
         self.setCheckable(True)
+        # Also when the button group switches the previous page's button off.
+        self.toggled.connect(self._show_state)
         self.setToolTip(tooltip)
         self.setMinimumHeight(40)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -73,9 +69,7 @@ class NavButton(QPushButton):
         self._icon_label.setPixmap(pixmap)
         self._icon_label.setFixedSize(ICON_SIZE, ICON_SIZE)
 
-    def setChecked(self, checked: bool):
-        """Override to update icon color when checked state changes."""
-        super().setChecked(checked)
+    def _show_state(self, checked: bool):
         self._update_icon(checked)
         # Update text color via stylesheet
         if checked:
@@ -94,7 +88,7 @@ class Sidebar(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("sidebar")
-        self.setFixedWidth(220)
+        self.setFixedWidth(180)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -148,9 +142,6 @@ class Sidebar(QWidget):
         footer.setFixedHeight(32)
         layout.addWidget(footer)
 
-        if self._buttons:
-            self._buttons["home"].setChecked(True)
-
     def _on_clicked(self, key: str) -> None:
         self.page_requested.emit(key)
 
@@ -159,7 +150,7 @@ class Sidebar(QWidget):
             self._buttons[key].setChecked(True)
 
     def add_keyboard_shortcuts(self, parent_widget) -> None:
-        for i, (key, _, _, _) in enumerate(PAGES[:9], start=1):
+        for i, (key, _, _, _) in enumerate(PAGES, start=1):
             action = QAction(parent_widget)
             action.setShortcut(QKeySequence(f"Alt+{i}"))
             action.triggered.connect(lambda checked=False, k=key: self._on_clicked(k))

@@ -48,15 +48,3 @@ class BasePage(QWidget):
 
     def log(self, message: str) -> None:
         self.ctx.log(message)
-
-    def make_section_title(self, icon: str, text: str) -> QLabel:
-        """Create a small uppercase section title with an icon, like the web UI."""
-        label = QLabel(f"{icon}  {text.upper()}")
-        label.setObjectName("sectionTitle")
-        return label
-
-    def make_card(self) -> QFrame:
-        """Create a rounded card container."""
-        card = QFrame()
-        card.setObjectName("card")
-        return card

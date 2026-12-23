@@ -1,120 +1,40 @@
-"""
-VibeVoice Studio — Settings Page
-
-Grouped settings editor with QGroupBox sections. Each control loads its value
-from `ctx.settings.get(key)` on construction and saves on change via
-`ctx.settings.set(key, value)`. No "Apply" button — every change is persisted
-immediately (with a brief log line confirming the write).
-
-Sections (per the spec):
-  1. Appearance           — theme, UI language
-  2. Storage              — download, model cache, export locations
-  3. Model / Language     — default model, default language
-  4. GPU Preference       — device preference, CPU fallback toggle
-  5. FFmpeg Location      — path or auto-detect
-  6. Transcription        — task
-  7. Export Defaults      — default export format
-  8. Updates / Privacy    — auto-updates, telemetry
-  9. Danger Zone          — reset to defaults
-"""
+"""Settings: only what changes how the application works."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
-from typing import Any, Optional
 
-from PySide6.QtCore import Qt, QThread, Signal, Slot
+from PySide6.QtCore import QStandardPaths, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
-    QScrollArea, QFrame, QGroupBox, QComboBox, QCheckBox, QLineEdit,
-    QFileDialog, QMessageBox,
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGroupBox, QHBoxLayout,
+    QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from .base_page import BasePage
-from ...asr.models import get_all_models
-from ...utils.ffmpeg import find_ffmpeg, is_ffmpeg_available
-from ...downloaders.huggingface_downloader import get_models_dir, set_models_dir
+from ...downloaders import huggingface_downloader as hub, speech_model
+from ...pipeline.engine_pool import engine_pool
 
-
-# Common languages offered in the UI.
-_UI_LANGUAGES = [
-    ("en", "English"),
-    ("zh", "中文 (Chinese)"),
-    ("es", "Español (Spanish)"),
-    ("fr", "Français (French)"),
-    ("de", "Deutsch (German)"),
-    ("ja", "日本語 (Japanese)"),
-    ("ko", "한국어 (Korean)"),
-    ("ru", "Русский (Russian)"),
-    ("pt", "Português (Portuguese)"),
-    ("it", "Italiano (Italian)"),
-    ("ar", "العربية (Arabic)"),
-    ("hi", "हिन्दी (Hindi)"),
+LICENSES = [
+    ("NVIDIA Canary 1B v2 (speech recognition)", "CC BY 4.0"),
+    ("pyannote.audio (speaker recognition)", "MIT License"),
+    ("Silero VAD (finding speech)", "MIT License"),
+    ("PyTorch", "BSD-style license"),
+    ("Transformers, Hugging Face Hub", "Apache License 2.0"),
+    ("PySide6 / Qt 6", "LGPL v3"),
+    ("python-docx", "MIT License"),
+    ("FFmpeg", "LGPL v2.1 or later"),
 ]
 
-# ASR target languages (auto + the languages the registered models support).
-_ASR_LANGUAGES = [
-    ("auto", "Auto-detect"),
-    ("en", "English"),
-    ("zh", "Chinese"),
-    ("es", "Spanish"),
-    ("fr", "French"),
-    ("de", "German"),
-    ("ja", "Japanese"),
-    ("ko", "Korean"),
-    ("ru", "Russian"),
-    ("ar", "Arabic"),
-    ("hi", "Hindi"),
-    ("pt", "Portuguese"),
-    ("it", "Italian"),
-]
-
-_THEMES = [
-    ("dark",  "Dark"),
-    ("light", "Light"),
-    ("auto",  "System"),
-]
-
-_GPU_PREFERENCES = [
-    ("auto",   "Auto (use GPU if available)"),
-    ("cuda",   "CUDA (NVIDIA GPU only)"),
-    ("cpu",    "CPU only (slow — not recommended)"),
-]
-
-_TASKS = [
-    ("transcribe", "Transcribe (same language)"),
-    ("translate",  "Translate to English"),
-]
-
-_EXPORT_FORMATS = [
-    ("txt",  "Plain Text (.txt)"),
-    ("srt",  "SubRip Subtitles (.srt)"),
-    ("vtt",  "WebVTT (.vtt)"),
-    ("json", "JSON (.json)"),
-    ("docx", "Word Document (.docx)"),
-    ("md",   "Markdown (.md)"),
-    ("csv",  "CSV (.csv)"),
-    ("tsv",  "TSV (.tsv)"),
-]
+TOKEN_HELP = """To tell speakers apart, the application uses a free model from Hugging Face:
+<ol style="margin:4px 0 4px -20px">
+<li>Sign in at <a style="color:#10b981" href="https://huggingface.co/join">huggingface.co</a> (free).</li>
+<li>Accept the conditions of
+<a style="color:#10b981" href="https://huggingface.co/pyannote/speaker-diarization-3.1">speaker-diarization-3.1</a> and
+<a style="color:#10b981" href="https://huggingface.co/pyannote/segmentation-3.0">segmentation-3.0</a>.</li>
+<li>Create a <a style="color:#10b981" href="https://huggingface.co/settings/tokens">Read token</a>, and paste it here.</li>
+</ol>Your recordings never leave this computer."""
 
 
-def _h(text: str, color: str = "#8b949e") -> QLabel:
-    """Small header label."""
-    lbl = QLabel(text)
-    lbl.setStyleSheet(f"color: {color}; font-size: 10px;")
-    return lbl
-
-
-def _row(label_text: str, widget: QWidget, hint: str = "") -> tuple[QLabel, QWidget, Optional[QLabel]]:
-    """Build a label + widget + optional hint row."""
-    label = QLabel(label_text)
-    label.setMinimumWidth(220)
-    hint_lbl = _h(hint) if hint else None
-    return label, widget, hint_lbl
-
-
-# ===========================================================================
-# HF Token Tester — background worker
-# ===========================================================================
 class _HfTokenTester(QThread):
     """Verifies an HF token end-to-end on a background thread.
 
@@ -242,762 +162,250 @@ class _HfTokenTester(QThread):
         self.finished_ok.emit(username, detail)
 
 
-# ===========================================================================
-# SettingsPage
-# ===========================================================================
 class SettingsPage(BasePage):
-    """Application settings editor."""
+    def __init__(self, ctx):
+        super().__init__(ctx, "Settings", "")
+        self._download: speech_model.Download | None = None
+        self._download_timer = QTimer(self)
+        self._download_timer.timeout.connect(self._show_model)
 
-    def __init__(self, ctx, title: str = "Settings",
-                 subtitle: str = "Application settings — theme, paths, defaults") -> None:
-        super().__init__(ctx, title, subtitle)
-
-        self._controls: dict[str, QWidget] = {}
-        self._build_ui()
-        self._load_all()
-
-    # ----- UI construction -------------------------------------------------
-    def _build_ui(self) -> None:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        host = QWidget()
+        host.setMaximumWidth(820)
+        self._column = QVBoxLayout(host)
+        self._column.setContentsMargins(0, 0, 8, 0)
+        self._column.setSpacing(12)
+        self._build_model()
+        self._build_speakers()
+        self._build_live()
+        self._build_help()
+        self._column.addStretch()
+        scroll.setWidget(host)
+        self.content_layout.addWidget(scroll)
+        self.refresh()
 
-        container = QWidget()
-        cl = QVBoxLayout(container)
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(12)
+    # ---- layout --------------------------------------------------------
+    def _group(self, title: str) -> QVBoxLayout:
+        box = QGroupBox(title)
+        column = QVBoxLayout(box)
+        column.setSpacing(8)
+        self._column.addWidget(box)
+        return column
 
-        cl.addWidget(self._build_appearance_group())
-        cl.addWidget(self._build_storage_group())
-        cl.addWidget(self._build_live_recording_group())
-        cl.addWidget(self._build_model_lang_group())
-        cl.addWidget(self._build_gpu_group())
-        cl.addWidget(self._build_ffmpeg_group())
-        cl.addWidget(self._build_transcription_group())
-        cl.addWidget(self._build_export_group())
-        cl.addWidget(self._build_updates_group())
-        cl.addWidget(self._build_danger_group())
-
-        cl.addStretch()
-
-        scroll.setWidget(container)
-        self.content_layout.addWidget(scroll, 1)
-
-    # ----- section builders -----------------------------------------------
-    def _build_appearance_group(self) -> QGroupBox:
-        gb = QGroupBox("Appearance")
-        grid = QGridLayout(gb)
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(8)
-        grid.setColumnStretch(1, 1)
-
-        # Theme.
-        self._theme_combo = QComboBox()
-        for k, label in _THEMES:
-            self._theme_combo.addItem(label, k)
-        self._theme_combo.currentIndexChanged.connect(
-            lambda i: self._save_combo("theme", self._theme_combo)
-        )
-        l, w, h = _row("Theme", self._theme_combo,
-                       "Choose the application color scheme.")
-        grid.addWidget(l, 0, 0); grid.addWidget(w, 0, 1)
-        if h: grid.addWidget(h, 1, 1)
-
-        # UI Language.
-        self._lang_combo = QComboBox()
-        for k, label in _UI_LANGUAGES:
-            self._lang_combo.addItem(label, k)
-        self._lang_combo.currentIndexChanged.connect(
-            lambda i: self._save_combo("ui_language", self._lang_combo)
-        )
-        l, w, h = _row("UI Language", self._lang_combo,
-                       "Interface language (restart required for full effect).")
-        grid.addWidget(l, 2, 0); grid.addWidget(w, 2, 1)
-        if h: grid.addWidget(h, 3, 1)
-
-        self._controls["theme"] = self._theme_combo
-        self._controls["ui_language"] = self._lang_combo
-        return gb
-
-    def _build_storage_group(self) -> QGroupBox:
-        gb = QGroupBox("Storage")
-        v = QVBoxLayout(gb)
-        v.setSpacing(8)
-
-        # Download location.
-        v.addLayout(self._build_path_row(
-            key="download_location",
-            label="Download Location",
-            hint="Where transcription downloads are saved.",
-            pick_dir=True,
-        ))
-
-        # Model cache location.
-        v.addLayout(self._build_path_row(
-            key="model_cache_location",
-            label="Model Cache Location",
-            hint="Where downloaded ASR models are stored. Move to a larger drive if needed.",
-            pick_dir=True,
-            extra_buttons=[("Open", self._open_models_dir),
-                           ("Apply && Restart", self._apply_models_dir)],
-        ))
-
-        # Export location.
-        v.addLayout(self._build_path_row(
-            key="export_location",
-            label="Export Location",
-            hint="Default folder for exported transcripts.",
-            pick_dir=True,
-        ))
-
-        # --- HuggingFace Token ---
-        # 2-row layout: label+hint on top, edit + Test Token button below.
-        # This guarantees the Test Token button is always visible (the old
-        # single-row layout hid it when the window was narrow).
-        hf_outer = QVBoxLayout()
-        hf_outer.setSpacing(4)
-        hf_outer.setContentsMargins(0, 0, 0, 0)
-
-        hf_lbl = QLabel("HuggingFace Token")
-        hf_lbl.setStyleSheet("font-weight: 600;")
-        hf_outer.addWidget(hf_lbl)
-        hf_outer.addWidget(_h(
-            "Required for Pyannote diarization. Get a free token at "
-            "huggingface.co/settings/tokens"
-        ))
-
-        hf_row = QHBoxLayout()
-        hf_row.setSpacing(8)
-        hf_row.setContentsMargins(0, 0, 0, 0)
-
-        self._hf_token_edit = QLineEdit()
-        self._hf_token_edit.setPlaceholderText("hf_xxxxxxxxxxxxxxxxxxxx")
-        self._hf_token_edit.setEchoMode(QLineEdit.Password)
-        saved_token = self.ctx.settings.get("hf_token", "")
-        if saved_token:
-            self._hf_token_edit.setText(saved_token)
-        self._hf_token_edit.editingFinished.connect(self._save_hf_token)
-        hf_row.addWidget(self._hf_token_edit, 1)
-
-        # Test Token button — immediately verifies the token + pyannote import
-        self._test_token_btn = QPushButton("Test Token")
-        self._test_token_btn.setObjectName("folder_btn")
-        self._test_token_btn.setCursor(Qt.PointingHandCursor)
-        self._test_token_btn.clicked.connect(self._on_test_token_clicked)
-        hf_row.addWidget(self._test_token_btn)
-
-        hf_outer.addLayout(hf_row)
-
-        # Status label for the test result (kept small + muted)
-        self._hf_status_label = QLabel("")
-        self._hf_status_label.setStyleSheet("color: #8b949e; font-size: 10px;")
-        hf_outer.addWidget(self._hf_status_label)
-
-        v.addLayout(hf_outer)
-
-        return gb
-
-    def _build_path_row(self, key: str, label: str, hint: str,
-                        pick_dir: bool = True,
-                        extra_buttons=None) -> QVBoxLayout:
-        """Build a labeled path picker row.
-
-        Returns a VERTICAL layout with TWO rows:
-          Row 1: label (bold) + hint (muted)
-          Row 2: QLineEdit (stretch) + Browse button + extra buttons
-        This 2-row structure prevents the buttons from overlapping when
-        the path is long or the window is narrow.
-        """
-        outer = QVBoxLayout()
-        outer.setSpacing(4)
-        outer.setContentsMargins(0, 0, 0, 0)
-
-        # Row 1: label + hint
-        lbl = QLabel(label)
-        lbl.setStyleSheet("font-weight: 600;")
-        outer.addWidget(lbl)
-        if hint:
-            outer.addWidget(_h(hint))
-
-        # Row 2: edit + buttons
+    @staticmethod
+    def _row(column: QVBoxLayout, *widgets) -> None:
+        """The first widget takes the free space."""
         row = QHBoxLayout()
-        row.setSpacing(8)
-        row.setContentsMargins(0, 0, 0, 0)
+        for n, w in enumerate(widgets):
+            row.addWidget(w, 0 if n else 1)
+        column.addLayout(row)
 
-        edit = QLineEdit()
-        edit.setPlaceholderText("(use default)")
-        edit.editingFinished.connect(lambda: self._save(key, edit.text()))
-        row.addWidget(edit, 1)
+    @staticmethod
+    def _button(text: str, action) -> QPushButton:
+        b = QPushButton(text)
+        b.setCursor(Qt.PointingHandCursor)
+        b.clicked.connect(lambda: action())
+        return b
 
-        browse_btn = QPushButton("Browse…")
-        browse_btn.setObjectName("folder_btn")
-        browse_btn.setCursor(Qt.PointingHandCursor)
-        browse_btn.clicked.connect(lambda: self._pick_path(edit, pick_dir))
-        row.addWidget(browse_btn)
+    @staticmethod
+    def _label(text: str = "", caption: bool = False) -> QLabel:
+        label = QLabel(text)
+        label.setWordWrap(True)
+        if caption:
+            label.setObjectName("caption")
+        return label
 
-        if extra_buttons:
-            for btn_label, cb in extra_buttons:
-                b = QPushButton(btn_label)
-                b.setObjectName("folder_btn")
-                b.setCursor(Qt.PointingHandCursor)
-                b.clicked.connect(lambda _=False, c=cb, e=edit: c(e))
-                row.addWidget(b)
+    def _build_model(self) -> None:
+        g = self._group("Speech model")
+        self._model_status = self._label()
+        self._download_btn = self._button("Download", self._start_download)
+        self._free_btn = self._button("Free graphics memory", self._free_memory)
+        self._free_btn.setToolTip("Unloads the models, for example before a game. "
+                                  "They load again at the next start.")
+        self._row(g, self._model_status, self._free_btn, self._download_btn)
+        self._model_folder = self._label(caption=True)
+        self._row(g, self._model_folder, self._button("Open folder", self._open_models_dir),
+                  self._button("Change folder…", self._choose_models_dir))
 
-        outer.addLayout(row)
-        self._controls[key] = edit
-        return outer
+    def _build_speakers(self) -> None:
+        g = self._group("Speaker recognition")
+        self._token_help = self._label(TOKEN_HELP)
+        self._token_help.setTextFormat(Qt.RichText)
+        self._token_help.setOpenExternalLinks(True)
+        g.addWidget(self._token_help)
+        self._token = QLineEdit()
+        self._token.setEchoMode(QLineEdit.Password)
+        self._token.setPlaceholderText("hf_…")
+        self._token.editingFinished.connect(self._save_token)
+        self._check_btn = self._button("Check", self._check_token)
+        self._row(g, self._token, self._check_btn)
+        self._token_status = self._label(caption=True)
+        g.addWidget(self._token_status)
 
-    def _build_live_recording_group(self) -> QGroupBox:
-        """Live Recording settings — waveform, audio save, playback."""
-        gb = QGroupBox("Live Recording")
-        v = QVBoxLayout(gb)
-        v.setSpacing(8)
+    def _build_live(self) -> None:
+        g = self._group("Live recordings")
+        self._keep_audio = QCheckBox("Keep the sound, not only the text")
+        self._keep_audio.toggled.connect(self._set_keep_audio)
+        g.addWidget(self._keep_audio)
+        self._audio_folder = self._label(caption=True)
+        self._audio_folder_btn = self._button("Change folder…", self._choose_audio_dir)
+        self._row(g, self._audio_folder, self._audio_folder_btn)
 
-        # --- Save audio recording ---
-        save_audio_check = QCheckBox("Save audio recording after Stop && Save")
-        save_audio_check.setChecked(True)
-        save_audio_check.setToolTip(
-            "When enabled, the recorded audio is saved as a WAV file after\n"
-            "Stop & Save, so you can play it back from the waveform widget\n"
-            "and the History page.\n\n"
-            "When disabled, the audio is discarded after transcription\n"
-            "(only the transcript + waveform peaks are kept)."
-        )
-        save_audio_check.toggled.connect(
-            lambda checked: self.ctx.settings.set("live_save_audio", bool(checked))
-        )
-        self._controls["live_save_audio"] = save_audio_check
-        v.addWidget(save_audio_check)
+    def _build_help(self) -> None:
+        g = self._group("Help")
+        self._row(g, self._label("Something does not work?"),
+                  self._button("Check the computer", lambda: self.ctx.navigate("diagnostics")))
+        self._row(g, self._label("Components made by others"),
+                  self._button("Licenses", self._show_licenses))
+        self._row(g, self._label("Start over with the original settings"),
+                  self._button("Restore defaults…", self._reset))
 
-        # Audio save location
-        v.addLayout(self._build_path_row(
-            key="live_audio_save_location",
-            label="Audio Save Location",
-            hint="Where live recording WAV files are saved. Empty: Music\\VibeVoice Studio.",
-            pick_dir=True,
-        ))
-
-        # --- Waveform display ---
-        waveform_check = QCheckBox("Show waveform during recording")
-        waveform_check.setChecked(True)
-        waveform_check.setToolTip(
-            "Display the real-time waveform of the recorded audio.\n"
-            "Disable for lower CPU usage on slower machines."
-        )
-        waveform_check.toggled.connect(
-            lambda checked: self.ctx.settings.set("live_show_waveform", bool(checked))
-        )
-        self._controls["live_show_waveform"] = waveform_check
-        v.addWidget(waveform_check)
-
-        # Waveform color
-        from PySide6.QtWidgets import QComboBox
-        color_row = QHBoxLayout()
-        color_row.addWidget(QLabel("Waveform color:"))
-        color_combo = QComboBox()
-        color_combo.addItem("🟢 Emerald", "#10b981")
-        color_combo.addItem("🔵 Sky", "#38bdf8")
-        color_combo.addItem("🟡 Amber", "#f59e0b")
-        color_combo.addItem("🩷 Pink", "#ec4899")
-        color_combo.addItem("🟣 Violet", "#a78bfa")
-        color_combo.setToolTip("Color of the waveform bars.")
-        color_combo.currentIndexChanged.connect(lambda idx: self.ctx.settings.set(
-            "live_waveform_color", color_combo.currentData()
-        ))
-        self._controls["live_waveform_color"] = color_combo
-        color_row.addWidget(color_combo)
-        color_row.addStretch()
-        v.addLayout(color_row)
-
-        return gb
-
-    def _build_model_lang_group(self) -> QGroupBox:
-        gb = QGroupBox("Model & Language Defaults")
-        grid = QGridLayout(gb)
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(8)
-        grid.setColumnStretch(1, 1)
-
-        # Default model.
-        self._default_model_combo = QComboBox()
-        for meta in get_all_models():
-            self._default_model_combo.addItem(meta.name, meta.id)
-        self._default_model_combo.currentIndexChanged.connect(
-            lambda i: self._save_combo("default_model_id", self._default_model_combo)
-        )
-        l, w, h = _row("Default Model", self._default_model_combo,
-                       "Model selected by default on startup.")
-        grid.addWidget(l, 0, 0); grid.addWidget(w, 0, 1)
-        if h: grid.addWidget(h, 1, 1)
-
-        # Default language.
-        self._default_lang_combo = QComboBox()
-        for k, label in _ASR_LANGUAGES:
-            self._default_lang_combo.addItem(label, k)
-        self._default_lang_combo.currentIndexChanged.connect(
-            lambda i: self._save_combo("default_language", self._default_lang_combo)
-        )
-        l, w, h = _row("Default Language", self._default_lang_combo,
-                       "Source language used when transcribing new files.")
-        grid.addWidget(l, 2, 0); grid.addWidget(w, 2, 1)
-        if h: grid.addWidget(h, 3, 1)
-
-        self._controls["default_model_id"] = self._default_model_combo
-        self._controls["default_language"] = self._default_lang_combo
-        return gb
-
-    def _build_gpu_group(self) -> QGroupBox:
-        gb = QGroupBox("GPU Preference")
-        grid = QGridLayout(gb)
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(8)
-        grid.setColumnStretch(1, 1)
-
-        # GPU preference.
-        self._gpu_pref_combo = QComboBox()
-        for k, label in _GPU_PREFERENCES:
-            self._gpu_pref_combo.addItem(label, k)
-        self._gpu_pref_combo.currentIndexChanged.connect(
-            lambda i: self._save_combo("gpu_preference", self._gpu_pref_combo)
-        )
-        l, w, h = _row("GPU Preference", self._gpu_pref_combo,
-                       "Control how the app uses CUDA-capable hardware.")
-        grid.addWidget(l, 0, 0); grid.addWidget(w, 0, 1)
-        if h: grid.addWidget(h, 1, 1)
-
-        # CPU fallback.
-        self._cpu_fallback_check = QCheckBox(
-            "Allow CPU fallback when GPU is unavailable"
-        )
-        self._cpu_fallback_check.toggled.connect(
-            lambda v: self._save("cpu_fallback", v)
-        )
-        grid.addWidget(self._cpu_fallback_check, 2, 0, 1, 2)
-
-        self._controls["gpu_preference"] = self._gpu_pref_combo
-        self._controls["cpu_fallback"] = self._cpu_fallback_check
-        return gb
-
-    def _build_ffmpeg_group(self) -> QGroupBox:
-        gb = QGroupBox("FFmpeg Location")
-        v = QVBoxLayout(gb)
-        v.setSpacing(8)
-
-        # Status line.
-        self._ffmpeg_status_lbl = QLabel("Detecting…")
-        self._ffmpeg_status_lbl.setStyleSheet("color: #8b949e;")
-        v.addWidget(self._ffmpeg_status_lbl)
-
-        # Path row — 2-row layout to prevent button overlap on long paths.
-        lbl = QLabel("Custom Path")
-        lbl.setStyleSheet("font-weight: 600;")
-        v.addWidget(lbl)
-
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        row.setContentsMargins(0, 0, 0, 0)
-
-        edit = QLineEdit()
-        edit.setPlaceholderText("(auto-detect from PATH)")
-        edit.editingFinished.connect(lambda: self._save("ffmpeg_location", edit.text()))
-        row.addWidget(edit, 1)
-
-        browse_btn = QPushButton("Browse…")
-        browse_btn.setObjectName("folder_btn")
-        browse_btn.setCursor(Qt.PointingHandCursor)
-        browse_btn.clicked.connect(lambda: self._pick_ffmpeg(edit))
-        row.addWidget(browse_btn)
-
-        detect_btn = QPushButton("Auto-Detect")
-        detect_btn.setObjectName("folder_btn")
-        detect_btn.setCursor(Qt.PointingHandCursor)
-        detect_btn.clicked.connect(self._detect_ffmpeg)
-        row.addWidget(detect_btn)
-
-        v.addLayout(row)
-        v.addWidget(_h("FFmpeg is required for extracting audio from video files. "
-                       "Leave blank to auto-detect from your system PATH."))
-
-        self._controls["ffmpeg_location"] = edit
-        return gb
-
-    def _build_transcription_group(self) -> QGroupBox:
-        gb = QGroupBox("Transcription Defaults")
-        grid = QGridLayout(gb)
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(8)
-        grid.setColumnStretch(1, 1)
-        row = 0
-
-        # Task.
-        self._task_combo = QComboBox()
-        for k, label in _TASKS:
-            self._task_combo.addItem(label, k)
-        self._task_combo.currentIndexChanged.connect(
-            lambda i: self._save_combo("default_task", self._task_combo)
-        )
-        l, w, _ = _row("Task", self._task_combo)
-        grid.addWidget(l, row, 0); grid.addWidget(w, row, 1); row += 1
-
-        self._controls["default_task"] = self._task_combo
-        return gb
-
-    def _build_export_group(self) -> QGroupBox:
-        gb = QGroupBox("Export Defaults")
-        grid = QGridLayout(gb)
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(8)
-        grid.setColumnStretch(1, 1)
-
-        # Default export format.
-        self._export_fmt_combo = QComboBox()
-        for k, label in _EXPORT_FORMATS:
-            self._export_fmt_combo.addItem(label, k)
-        self._export_fmt_combo.currentIndexChanged.connect(
-            lambda i: self._save_combo("default_export_format", self._export_fmt_combo)
-        )
-        l, w, h = _row("Default Export Format", self._export_fmt_combo,
-                       "Format pre-selected in the Export page.")
-        grid.addWidget(l, 0, 0); grid.addWidget(w, 0, 1)
-        if h: grid.addWidget(h, 1, 1)
-
-        self._controls["default_export_format"] = self._export_fmt_combo
-        return gb
-
-    def _build_updates_group(self) -> QGroupBox:
-        gb = QGroupBox("Updates & Privacy")
-        v = QVBoxLayout(gb)
-        v.setSpacing(8)
-
-        self._auto_updates_check = QCheckBox(
-            "Automatically check for updates on startup"
-        )
-        self._auto_updates_check.toggled.connect(
-            lambda b: self._save("auto_updates", b)
-        )
-        v.addWidget(self._auto_updates_check)
-
-        self._telemetry_check = QCheckBox(
-            "Send anonymous usage telemetry to help improve VibeVoice"
-        )
-        self._telemetry_check.toggled.connect(
-            lambda b: self._save("telemetry", b)
-        )
-        v.addWidget(self._telemetry_check)
-
-        v.addWidget(_h("Telemetry is always opt-in. No transcript content is ever sent."))
-
-        self._controls["auto_updates"] = self._auto_updates_check
-        self._controls["telemetry"] = self._telemetry_check
-        return gb
-
-    def _build_danger_group(self) -> QGroupBox:
-        gb = QGroupBox("Danger Zone")
-        gb.setStyleSheet(
-            "QGroupBox { border: 1px solid #7f1d1d; }"
-            "QGroupBox::title { color: #ef4444; }"
-        )
-        v = QVBoxLayout(gb)
-        v.setSpacing(8)
-
-        warning = QLabel(
-            "Reset all settings to their defaults. This does NOT delete downloaded "
-            "models or history — only application preferences."
-        )
-        warning.setWordWrap(True)
-        warning.setStyleSheet("color: #fca5a5;")
-        v.addWidget(warning)
-
-        reset_btn = QPushButton("Reset All Settings to Defaults")
-        reset_btn.setStyleSheet(
-            "QPushButton { background-color: #7f1d1d; color: #fecaca; "
-            "border: 1px solid #991b1b; border-radius: 8px; padding: 10px 18px; "
-            "font-weight: 600; }"
-            "QPushButton:hover { background-color: #991b1b; }"
-        )
-        reset_btn.clicked.connect(self._reset_settings)
-        v.addWidget(reset_btn)
-
-        return gb
-
-    # ----- loading values --------------------------------------------------
-    def _load_all(self) -> None:
-        """Load every control's value from the settings store."""
+    # ---- values --------------------------------------------------------
+    def refresh(self) -> None:
         s = self.ctx.settings
+        self._show_model()
+        if not self._token.hasFocus():
+            self._token.setText(hub.get_hf_token() or "")
+        self._token_help.setVisible(not self._token.text())
+        if not self._token_status.text():
+            self._token_status.setText(
+                "The Hugging Face token is saved. Press Check to see if speakers can be told apart."
+                if self._token.text() else "Not set up: every text is marked as one speaker.")
+        self._keep_audio.setChecked(bool(s.get("live_save_audio")))
+        music = QStandardPaths.writableLocation(QStandardPaths.MusicLocation)
+        self._audio_folder.setText(
+            s.get("live_audio_save_location") or str(Path(music) / "VibeVoice Studio"))
+        self._set_keep_audio(self._keep_audio.isChecked())
 
-        # Combo boxes by data value.
-        self._set_combo_by_data(self._theme_combo, s.get("theme", "dark"))
-        self._set_combo_by_data(self._lang_combo, s.get("ui_language", "en"))
-        self._set_combo_by_data(self._default_model_combo,
-                                 s.get("default_model_id", ""))
-        self._set_combo_by_data(self._default_lang_combo,
-                                 s.get("default_language", "auto"))
-        self._set_combo_by_data(self._gpu_pref_combo,
-                                 s.get("gpu_preference", "auto"))
-        self._set_combo_by_data(self._task_combo,
-                                 s.get("default_task", "transcribe"))
-        self._set_combo_by_data(self._export_fmt_combo,
-                                 s.get("default_export_format", "txt"))
+    def _set_keep_audio(self, on: bool) -> None:
+        self.ctx.settings.set("live_save_audio", on)
+        self._audio_folder.setEnabled(on)
+        self._audio_folder_btn.setEnabled(on)
 
-        # Line edits.
-        self._controls["download_location"].setText(str(s.get("download_location", "") or ""))
-        self._controls["model_cache_location"].setText(str(s.get("model_cache_location", "") or ""))
-        self._controls["export_location"].setText(str(s.get("export_location", "") or ""))
-        self._controls["ffmpeg_location"].setText(str(s.get("ffmpeg_location", "") or ""))
-        # Checkboxes.
-        self._cpu_fallback_check.setChecked(bool(s.get("cpu_fallback", False)))
-        self._auto_updates_check.setChecked(bool(s.get("auto_updates", False)))
-        self._telemetry_check.setChecked(bool(s.get("telemetry", False)))
+    def _choose_audio_dir(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Folder for live recordings",
+                                                self._audio_folder.text())
+        if path:
+            self.ctx.settings.set("live_audio_save_location", path)
+            self._audio_folder.setText(path)
 
-        # Live recording settings.
-        self._controls["live_save_audio"].setChecked(bool(s.get("live_save_audio", True)))
-        self._controls["live_audio_save_location"].setText(
-            str(s.get("live_audio_save_location", "") or "")
-        )
-        self._controls["live_show_waveform"].setChecked(bool(s.get("live_show_waveform", True)))
-        self._set_combo_by_data(
-            self._controls["live_waveform_color"],
-            s.get("live_waveform_color", "#10b981"),
-        )
-
-        # FFmpeg status.
-        self._detect_ffmpeg()
-
-    def _set_combo_by_data(self, combo: QComboBox, value: Any) -> None:
-        for i in range(combo.count()):
-            if combo.itemData(i) == value:
-                combo.setCurrentIndex(i)
-                return
-        # Fallback to first item.
-        if combo.count() > 0:
-            combo.setCurrentIndex(0)
-
-    # ----- saving ----------------------------------------------------------
-    def _save(self, key: str, value: Any) -> None:
-        try:
-            self.ctx.settings.set(key, value)
-            self.log(f"Setting saved: {key}")
-        except Exception as exc:  # noqa: BLE001
-            self.log(f"Failed to save {key}: {exc}")
-
-    def _save_hf_token(self) -> None:
-        """Save the HF token to both settings store and the token file."""
-        token = self._hf_token_edit.text().strip()
-        try:
-            self.ctx.settings.set("hf_token", token)
-            # Also save to the HF token file so Pyannote can read it
-            import os
-            from pathlib import Path
-            token_dir = Path(os.environ.get("APPDATA", str(Path.home()))) / "VibeVoiceStudio"
-            token_dir.mkdir(parents=True, exist_ok=True)
-            token_file = token_dir / "hf_token.txt"
-            token_file.write_text(token, encoding="utf-8")
-            # Set as environment variable for the current session
-            os.environ["HF_TOKEN"] = token
-            os.environ["HUGGING_FACE_HUB_TOKEN"] = token
-            if token:
-                self.log("✓ HuggingFace token saved. It is used from the next transcription.")
+    # ---- speech model --------------------------------------------------
+    def _show_model(self) -> None:
+        d, installed = self._download, speech_model.is_installed()
+        running = d is not None and d.running
+        if running:
+            text = f"Downloading, {speech_model.percent()}% of {speech_model.SIZE_TEXT}…"
+        else:
+            self._download_timer.stop()
+            if installed:
+                text = "Ready to use. It knows 25 languages and works without the internet."
+            elif d is not None and d.error:
+                text = f"The download stopped: {d.error[:200]}"
             else:
-                self.log("HuggingFace token cleared.")
-        except Exception as exc:
-            self.log(f"Failed to save HF token: {exc}")
+                text = (f"Not downloaded yet ({speech_model.SIZE_TEXT}). "
+                        "The first transcription downloads it, or you can do it now.")
+        self._model_status.setText(text)
+        self._download_btn.setVisible(not installed and not running)
+        self._free_btn.setVisible(installed and engine_pool.is_cached("", "asr"))
+        self._model_folder.setText(str(hub.get_models_dir()))
 
-    # ----- HF token test --------------------------------------------------
-    def _on_test_token_clicked(self) -> None:
-        """Test the current HF token + pyannote.audio + model conditions.
+    def _start_download(self) -> None:
+        self._download = speech_model.Download()
+        self._download_timer.start(1000)
+        self._show_model()
 
-        Runs on a background thread so the UI stays responsive. Reports
-        step-by-step results so the user can see EXACTLY what's wrong.
-        """
-        # Save the token first (so the test uses the just-typed value)
-        self._save_hf_token()
+    def _working(self) -> bool:
+        files, live = self.ctx.get_page("transcription"), self.ctx.get_page("live")
+        return files._busy() or live._is_recording
 
-        token = self._hf_token_edit.text().strip()
-        if not token:
-            QMessageBox.warning(
-                self,
-                "No Token",
-                "Please paste your HuggingFace token first.\n\n"
-                "Get a free token at: huggingface.co/settings/tokens",
-            )
+    def _free_memory(self) -> None:
+        if self._working():
+            self.log("The model is working now. Try it when the text is finished.")
             return
+        engine_pool.unload_all()
+        self._show_model()
 
-        # Disable button + show "testing…" status
-        self._test_token_btn.setEnabled(False)
-        self._test_token_btn.setText("Testing…")
-        self._hf_status_label.setText("Testing token — please wait…")
-        self._hf_status_label.setStyleSheet("color: #f59e0b; font-size: 10px;")
+    def _open_models_dir(self) -> None:
+        folder = hub.get_models_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(folder)
 
-        # Launch background tester
-        self._token_tester = _HfTokenTester(token, self)
-        self._token_tester.finished_ok.connect(self._on_token_test_ok)
-        self._token_tester.failed.connect(self._on_token_test_failed)
-        self._token_tester.start()
+    def _choose_models_dir(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Folder for the speech model",
+                                                str(hub.get_models_dir()))
+        if path:
+            self._set_models_dir(path)
+
+    def _set_models_dir(self, path: str) -> None:
+        """An empty path means the default folder."""
+        hub.set_models_dir(path)
+        self._show_model()
+        if not speech_model.is_installed():
+            QMessageBox.information(
+                self, "Folder changed",
+                "The model is not in this folder yet. Move it here from the old folder, "
+                f"or download it again ({speech_model.SIZE_TEXT}).")
+
+    # ---- speaker recognition -------------------------------------------
+    def _save_token(self) -> None:
+        token = self._token.text().strip()
+        if token == (hub.get_hf_token() or ""):
+            return
+        hub.save_hf_token(token)
+        for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+            os.environ.pop(name, None)
+            if token:
+                os.environ[name] = token
+        self._token_status.setText("Saved. It is used from the next start." if token else "Removed.")
+
+    def _check_token(self) -> None:
+        self._save_token()
+        token = self._token.text().strip()
+        if not token:
+            self._token_status.setText("Paste the token first.")
+            return
+        self._check_btn.setEnabled(False)
+        self._token_status.setText("Checking…")
+        self._tester = _HfTokenTester(token, self)
+        self._tester.finished_ok.connect(self._on_token_ok)
+        self._tester.failed.connect(self._on_token_failed)
+        self._tester.start()
 
     @Slot(str, str)
-    def _on_token_test_ok(self, username: str, detail: str) -> None:
-        """Token test succeeded — username is the HF account name."""
-        self._test_token_btn.setEnabled(True)
-        self._test_token_btn.setText("Test Token")
-        self._hf_status_label.setText(f"✓ Token valid — account: {username}")
-        self._hf_status_label.setStyleSheet("color: #10b981; font-size: 10px;")
-
-        QMessageBox.information(
-            self,
-            "✓ Token Valid",
-            f"HuggingFace token is valid.\n\n"
-            f"Account: {username}\n\n"
-            f"{detail}\n\n"
-            f"Restart the app to activate Pyannote diarization.",
-        )
+    def _on_token_ok(self, _username: str, detail: str) -> None:
+        self._check_btn.setEnabled(True)
+        self._token_status.setText(
+            "Everything is ready: speakers are told apart." if "⚠" not in detail else
+            "The token is good, but the model's conditions could not be checked. Try it again later.")
 
     @Slot(str)
-    def _on_token_test_failed(self, error: str) -> None:
-        """Token test failed — show the exact reason."""
-        self._test_token_btn.setEnabled(True)
-        self._test_token_btn.setText("Test Token")
-        self._hf_status_label.setText(f"✗ {error[:80]}")
-        self._hf_status_label.setStyleSheet("color: #ef4444; font-size: 10px;")
+    def _on_token_failed(self, error: str) -> None:
+        self._check_btn.setEnabled(True)
+        self._token_status.setText(error)
 
-        QMessageBox.critical(
-            self,
-            "✗ Token Test Failed",
-            error,
-        )
+    # ---- help ----------------------------------------------------------
+    def _show_licenses(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Licenses")
+        dialog.resize(560, 360)
+        column = QVBoxLayout(dialog)
+        text = QTextEdit()
+        text.setReadOnly(True)
+        text.setHtml("".join(f"<p><b>{name}</b><br>{terms}</p>" for name, terms in LICENSES))
+        column.addWidget(text)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        column.addWidget(buttons)
+        dialog.exec()
 
-    def _save_combo(self, key: str, combo: QComboBox) -> None:
-        self._save(key, combo.currentData())
-
-    # ----- file pickers ----------------------------------------------------
-    def _pick_path(self, edit: QLineEdit, pick_dir: bool) -> None:
-        if pick_dir:
-            path = QFileDialog.getExistingDirectory(
-                self, "Select Folder", edit.text() or "",
-            )
-        else:
-            path, _ = QFileDialog.getOpenFileName(self, "Select File", edit.text() or "")
-        if path:
-            edit.setText(path)
-            # editingFinished doesn't fire when setText is called programmatically.
-            key = next((k for k, w in self._controls.items() if w is edit), None)
-            if key:
-                self._save(key, path)
-
-    def _pick_ffmpeg(self, edit: QLineEdit) -> None:
-        # Pick the ffmpeg executable.
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Select FFmpeg Executable", edit.text() or "",
-            "Executables (*.exe);;All files (*.*)",
-        )
-        if path:
-            edit.setText(path)
-            self._save("ffmpeg_location", path)
-            self._detect_ffmpeg()
-
-    def _detect_ffmpeg(self, *_args) -> None:
-        """Refresh the FFmpeg status line based on the current settings."""
-        custom = self._controls["ffmpeg_location"].text().strip()
-        if custom:
-            if Path(custom).exists():
-                self._ffmpeg_status_lbl.setText(
-                    f"<span style='color:#10b981'>● Using custom FFmpeg:</span> {custom}"
-                )
-            else:
-                self._ffmpeg_status_lbl.setText(
-                    f"<span style='color:#ef4444'>● Custom path not found:</span> {custom}"
-                )
-        elif is_ffmpeg_available():
-            f = find_ffmpeg()
-            self._ffmpeg_status_lbl.setText(
-                f"<span style='color:#10b981'>● FFmpeg detected on PATH:</span> {f}"
-            )
-        else:
-            self._ffmpeg_status_lbl.setText(
-                "<span style='color:#f59e0b'>● FFmpeg not detected. "
-                "Install it or set a custom path.</span>"
-            )
-
-    # ----- model cache helpers ---------------------------------------------
-    def _open_models_dir(self, edit: QLineEdit) -> None:
-        """Open the model cache directory in the OS file manager."""
-        import os
-        import subprocess
-        import sys as _sys
-        custom = edit.text().strip()
-        target = custom if custom else str(get_models_dir())
-        if not Path(target).exists():
-            QMessageBox.information(
-                self, "Open Folder",
-                f"Folder does not exist yet:\n{target}\n\n"
-                f"It will be created when the first model is downloaded.",
-            )
+    def _reset(self) -> None:
+        if QMessageBox.question(
+                self, "Restore defaults",
+                "Restore the original settings?\n\nThe transcripts, the speech model and the "
+                "Hugging Face token stay.") != QMessageBox.Yes:
             return
-        try:
-            if _sys.platform == "win32":
-                os.startfile(target)  # type: ignore[attr-defined]
-            elif _sys.platform == "darwin":
-                subprocess.run(["open", target])
-            else:
-                subprocess.run(["xdg-open", target])
-        except Exception as exc:  # noqa: BLE001
-            self.log(f"Could not open folder: {exc}")
-
-    def _apply_models_dir(self, edit: QLineEdit) -> None:
-        """Persist the model cache location into the downloader config."""
-        custom = edit.text().strip()
-        try:
-            if custom:
-                set_models_dir(custom)
-                self.ctx.settings.set("model_cache_location", custom)
-                self.log(f"Model cache location set to: {custom}")
-                QMessageBox.information(
-                    self, "Cache Location Updated",
-                    f"Model cache location set to:\n{custom}\n\n"
-                    f"New downloads will use this folder. Restart the app "
-                    f"for running model loads to pick up the new path.",
-                )
-            else:
-                set_models_dir("")  # empty = the default location
-                self.ctx.settings.set("model_cache_location", "")
-                default_dir = str(get_models_dir())
-                self.log("Model cache location reverted to default.")
-                QMessageBox.information(
-                    self, "Cache Location Reset",
-                    f"Model cache location reverted to default:\n{default_dir}",
-                )
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "Error", str(exc))
-
-    # ----- danger zone -----------------------------------------------------
-    def _reset_settings(self) -> None:
-        reply = QMessageBox.warning(
-            self, "Reset All Settings",
-            "Reset ALL settings to their defaults?\n\n"
-            "This does NOT delete downloaded models or history — only "
-            "application preferences (theme, paths, defaults, etc.).",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if reply != QMessageBox.Yes:
-            return
-        try:
-            self.ctx.settings.reset_to_defaults()
-            self._load_all()
-            self.log("All settings reset to defaults.")
-            QMessageBox.information(
-                self, "Settings Reset",
-                "All settings have been reset to their defaults.",
-            )
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "Reset Failed", str(exc))
-
-    # ----- BasePage overrides ---------------------------------------------
-    def refresh(self) -> None:
-        # Re-load values in case they changed elsewhere (e.g. another page).
-        # Block signals while loading so we don't trigger save loops.
-        for w in self._controls.values():
-            w.blockSignals(True)
-        try:
-            self._load_all()
-        finally:
-            for w in self._controls.values():
-                w.blockSignals(False)
+        self.ctx.settings.reset_to_defaults()
+        self.refresh()
+        self.log("The original settings are used from the next start of the application.")

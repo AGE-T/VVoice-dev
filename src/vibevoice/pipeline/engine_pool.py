@@ -167,13 +167,6 @@ class EnginePool:
             fallback_name="canary",
         )
 
-    def unload_asr(self) -> None:
-        """Free the graphics memory of the speech model."""
-        with self._lock:
-            engine = self._engines.pop(self._key("", "asr"), None)
-        if engine is not None:
-            engine.unload()
-
     def get_alignment(self, mode: str, status_cb: Optional[StatusCallback] = None):
         """Get the alignment engine.
 
@@ -237,7 +230,7 @@ class EnginePool:
     def unload_all(self) -> None:
         """Unload ALL cached engines to free GPU memory.
 
-        Called when the user clicks "Clear Cache" or wants to free VRAM.
+        Called by "Free graphics memory" in Settings.
         After this, the next pipeline run will reload engines from scratch.
         """
         with self._lock:
@@ -250,22 +243,6 @@ class EnginePool:
                     logger.warning("EnginePool: failed to unload %s: %s", key, e)
             self._engines.clear()
             self._fallback_errors.clear()
-
-    def get_cache_status(self) -> dict[str, str]:
-        """Get a snapshot of which engines are cached and ready.
-
-        Returns a dict like {"canary_asr": "ready",
-        "whisper_diarization_speaker": "fallback"}.
-        Used by the Models page to show live pipeline status.
-        """
-        with self._lock:
-            result = {}
-            for key, engine in self._engines.items():
-                if hasattr(engine, "is_ready") and engine.is_ready():
-                    result[key] = "ready"
-                else:
-                    result[key] = "not-ready"
-            return result
 
 
 # Singleton instance - one per process, shared by all consumers

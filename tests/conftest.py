@@ -24,6 +24,5 @@ def window(qapp):
     from vibevoice.ui.main_window import MainWindow
     w = MainWindow()
     yield w
-    w._status_timer.stop()
     w._pages["live"]._is_recording = False
     w.deleteLater()

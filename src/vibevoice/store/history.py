@@ -36,6 +36,8 @@ class HistoryEntry:
     # None for offline transcriptions (no waveform recorded); populated for
     # Live sessions. Contains: {"peak_buffer": {...}, "markers": [...], "is_final": True}
     waveform_data: Optional[dict] = None
+    # The names that the user gave: {"Speaker 1": "Anna"}
+    speaker_names: dict = field(default_factory=dict)
 
     @property
     def date_str(self) -> str:
@@ -59,7 +61,7 @@ class HistoryStore:
         data = load_json(_HISTORY_FILE, [])
         self._entries = [HistoryEntry.from_dict(e) for e in data]
 
-    def _save(self) -> None:
+    def save(self) -> None:
         try:
             save_json(_HISTORY_FILE, [e.to_dict() for e in self._entries], indent=None)
         except OSError:
@@ -73,7 +75,7 @@ class HistoryStore:
         self._entries.insert(0, entry)
         if len(self._entries) > _MAX_HISTORY_ENTRIES:
             self._entries = self._entries[:_MAX_HISTORY_ENTRIES]
-        self._save()
+        self.save()
 
     def get(self, entry_id: str) -> Optional[HistoryEntry]:
         for e in self._entries:
@@ -86,25 +88,16 @@ class HistoryStore:
 
     def search(self, query: str) -> list[HistoryEntry]:
         q = query.lower()
-        return [e for e in self._entries if q in e.filename.lower() or q in e.text.lower() or q in e.model_name.lower()]
+        return [e for e in self._entries if q in e.filename.lower() or q in e.text.lower() or
+                any(q in n.lower() for n in (e.speaker_names or {}).values())]
 
     def delete(self, entry_id: str) -> None:
         self._entries = [e for e in self._entries if e.id != entry_id]
-        self._save()
+        self.save()
 
     def clear(self) -> None:
         self._entries = []
-        self._save()
-
-    def duplicate(self, entry_id: str) -> Optional[HistoryEntry]:
-        original = self.get(entry_id)
-        if not original:
-            return None
-        new_entry = HistoryEntry(**{k: v for k, v in original.to_dict().items()})
-        new_entry.id = str(uuid.uuid4())
-        new_entry.timestamp = time.time()
-        self.add(new_entry)
-        return new_entry
+        self.save()
 
 
 history_store = HistoryStore()

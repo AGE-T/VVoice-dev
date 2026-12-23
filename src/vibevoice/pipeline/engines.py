@@ -177,16 +177,3 @@ class SpeakerEngine(Engine):
         Raises EngineRuntimeError on failure.
         """
         ...
-
-
-class ExportEngine(Engine):
-    """Export — converts transcript to file formats."""
-
-    @abstractmethod
-    def export(self, segments: list[TranscriptSegment],
-               full_text: str, fmt: str) -> str:
-        """Export transcript to the given format.
-
-        Returns: File contents as string (or path for binary formats).
-        """
-        ...

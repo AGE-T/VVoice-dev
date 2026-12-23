@@ -116,7 +116,8 @@ def load_stylesheet(app: QApplication) -> None:
         file = QFile(str(qss_path))
         if file.open(QFile.ReadOnly | QFile.Text):
             stream = QTextStream(file)
-            app.setStyleSheet(stream.readAll())
+            icons = (qss_path.parent / "icons").as_posix()
+            app.setStyleSheet(stream.readAll().replace("@icons", icons))
             file.close()
 
 

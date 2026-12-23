@@ -6,10 +6,7 @@ Captures audio from the microphone, chunks it, and runs the full pipeline
 (Silero VAD + Canary + Pyannote)
 on each chunk for near-real-time transcription with diarization.
 
-Chunking strategy is configurable via the Live Settings panel:
-  - "pause": RMS-energy voice activity detection emits a chunk when a
-    sustained silence (pause) follows speech — produces sentence-like chunks.
-  - "fixed": legacy behavior — emit every N seconds.
+A pause in the speech ends a chunk, so the text comes in sentence-like pieces.
 """
 from __future__ import annotations
 
@@ -20,12 +17,14 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QThread, Signal, QTimer, Slot
 from PySide6.QtWidgets import (
-    QGroupBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
-    QTextEdit, QComboBox, QCheckBox,
-    QSpinBox, QDoubleSpinBox, QGridLayout, QFrame, QScrollArea, QSizePolicy, QWidget,
+    QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QWidget,
 )
 
 from .base_page import BasePage
+from .transcription_page import fill_languages
+from ..widgets.transcript_panel import TranscriptPanel
+from ... import transcript as tr
+from ...downloaders import speech_model
 from ...audio import WaveformModel, WaveformWidget
 
 logger = logging.getLogger(__name__)
@@ -81,8 +80,10 @@ class LiveCaptureWorker(QThread):
         auto_pause_on_silence: bool = False,
         waveform_model: Optional[WaveformModel] = None,
         wav_output_path: Optional[str] = None,
+        device: Optional[int] = None,
     ):
         super().__init__()
+        self._device = device  # None: the one set in Windows
         self._language = language
         self._chunking_strategy = (
             chunking_strategy if chunking_strategy in ("pause", "fixed") else "pause"
@@ -453,6 +454,7 @@ class LiveCaptureWorker(QThread):
 
         try:
             with sd.InputStream(
+                device=self._device,
                 samplerate=SAMPLE_RATE,
                 channels=1,
                 dtype='float32',
@@ -897,26 +899,20 @@ class LiveTranscribeWorker(QThread):
         ]
 
 
+# How loud a sound has to be to count as speech.
+ROOMS = [("Quiet room", 0.01), ("Normal", 0.02), ("Noisy place", 0.04)]
+# How long a pause (ms) ends a piece of text, and after how many seconds it
+# ends at the latest, when somebody speaks without a pause.
+PACES = [("Quickly, in short pieces", 400), ("Sentence by sentence", 700),
+         ("In longer, more accurate pieces", 1200)]
+LONGEST_PIECE = {400: 10, 700: 20, 1200: 30}
+
+
 class LivePage(BasePage):
     """Live microphone transcription page."""
 
     def __init__(self, ctx):
-        super().__init__(
-            ctx,
-            title="Live Transcription",
-            subtitle="Real-time speech-to-text from your microphone",
-        )
-        # In a small window the page scrolls instead of squeezing the settings.
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        inner = QWidget()
-        page_layout = self._content_layout
-        self._content_layout = QVBoxLayout(inner)
-        self._content_layout.setContentsMargins(0, 0, 8, 0)
-        self._content_layout.setSpacing(16)
-        scroll.setWidget(inner)
-        page_layout.addWidget(scroll)
+        super().__init__(ctx, "Live", "Speak, and read the text as you go.")
 
         self._capture_worker: Optional[LiveCaptureWorker] = None
         self._transcribe_worker: Optional[LiveTranscribeWorker] = None
@@ -941,552 +937,128 @@ class LivePage(BasePage):
         self._build_ui()
 
     def _build_ui(self):
-        # --- Controls ---
-        controls = QGroupBox("🎙️ Microphone")
-        controls_layout = QHBoxLayout(controls)
-        controls_layout.setContentsMargins(14, 16, 14, 14)
-
-        # Device selector
-        self._device_label = QLabel("Input device:")
-        controls_layout.addWidget(self._device_label)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        settings = self.ctx.settings
 
         self._device_combo = QComboBox()
-        self._device_combo.setMinimumWidth(200)
-        self._device_combo.addItem("Default microphone", None)
-        try:
-            import sounddevice as sd
-            devices = sd.query_devices()
-            # Get the default input device index for marking
-            try:
-                default_input = sd.default.device[0]
-            except Exception:
-                default_input = None
-
-            # Filter out suspicious/non-microphone devices.
-            # sounddevice lists ALL audio endpoints including loopback,
-            # virtual cables, and stereo mix — these are NOT real microphones.
-            SUSPICIOUS_NAMES = [
-                "loopback", "stereo mix", "wave out", "what u hear",
-                "voice meeter", "voicemeeter", "vb-cable", "vb cable",
-                "virtual", "cable output", "hdmi", "displayport",
-                "bluetooth", "hands-free", "headphone", "speaker",
-                "line out", "digital out", "rear output", "front output",
-            ]
-
-            for i, dev in enumerate(devices):
-                # Only show devices with input channels
-                if dev.get('max_input_channels', 0) <= 0:
-                    continue
-
-                name = dev.get('name', '').strip()
-                name_lower = name.lower()
-
-                # Skip suspicious devices (loopback, virtual, output endpoints)
-                is_suspicious = any(s in name_lower for s in SUSPICIOUS_NAMES)
-
-                # On Windows, prefer MME and Windows DirectSound host APIs
-                # (these show real microphones). WASAPI sometimes shows
-                # loopback endpoints as input devices.
-                hostapi = dev.get('hostapi', -1)
-                try:
-                    hostapi_name = sd.query_hostapis(hostapi).get('name', '')
-                except Exception:
-                    hostapi_name = ''
-
-                # Skip WASAPI loopback on Windows (they appear as input but
-                # are actually output capture endpoints)
-                if 'WASAPI' in hostapi_name and is_suspicious:
-                    continue
-
-                # Mark the default device
-                if i == default_input:
-                    display_name = f"{name} (default)"
-                else:
-                    display_name = name
-
-                self._device_combo.addItem(display_name, i)
-        except Exception:
-            pass
-        controls_layout.addWidget(self._device_combo)
-
-        controls_layout.addStretch()
-
-        # Language
-        lang_label = QLabel("Language:")
-        controls_layout.addWidget(lang_label)
+        self._fill_microphones()
+        self._device_combo.currentTextChanged.connect(
+            lambda name: settings.set("live_microphone", name))
         self._lang_combo = QComboBox()
-        self._lang_combo.addItem("Auto-detect", "auto")
-        self._lang_combo.addItem("Magyar", "hu")
-        self._lang_combo.addItem("English", "en")
-        self._lang_combo.addItem("Deutsch", "de")
-        self._lang_combo.addItem("Español", "es")
-        self._lang_combo.addItem("Français", "fr")
-        controls_layout.addWidget(self._lang_combo)
+        fill_languages(self._lang_combo, settings.get("live_language"))
+        self._lang_combo.currentIndexChanged.connect(
+            lambda _: settings.set("live_language", self._lang_combo.currentData()))
+        self._room_combo = self._choice("live_silence_threshold", ROOMS)
+        self._room_combo.setToolTip(
+            "Quiet room: soft speech is heard too.\n"
+            "Noisy place: quiet background sounds are left out; speak close to the microphone.")
+        self._pace_combo = self._choice("live_pause_duration_ms", PACES)
+        self._pace_combo.setToolTip(
+            "Waiting longer gives the speech recognition whole sentences, so it makes fewer mistakes.")
+        for n, (label, combo) in enumerate((
+                ("Microphone", self._device_combo), ("Language", self._lang_combo),
+                ("Surroundings", self._room_combo), ("New text appears", self._pace_combo))):
+            grid.addWidget(QLabel(label), n // 2, n % 2 * 2)
+            grid.addWidget(combo, n // 2, n % 2 * 2 + 1)
+        self._options = QWidget()
+        self._options.setLayout(grid)
+        grid.setContentsMargins(0, 0, 0, 0)
+        self.content_layout.addWidget(self._options)
 
-        controls_layout.addStretch()
-
-        self.content_layout.addWidget(controls)
-
-        # --- Live Settings (chunking strategy + VAD) ---
-        self.content_layout.addWidget(self._build_live_settings())
-
-        # --- Action buttons ---
-        btn_layout = QHBoxLayout()
-
-        self._start_btn = QPushButton("Start Recording")
-        self._start_btn.setMinimumHeight(44)
-        self._start_btn.setCursor(Qt.PointingHandCursor)
-        self._start_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #ef4444; color: #fff;
-                border: none; border-radius: 8px;
-                padding: 8px 24px; font-weight: 700; font-size: 12px;
-            }
-            QPushButton:hover { background-color: #f87171; }
-            QPushButton:disabled { background-color: #1f2937; color: #4b5563; }
-        """)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self._start_btn = QPushButton("Start recording")
+        self._start_btn.setObjectName("start_btn")
         self._start_btn.clicked.connect(self._on_start)
-        btn_layout.addWidget(self._start_btn)
-
         self._pause_btn = QPushButton("Pause")
-        self._pause_btn.setMinimumHeight(44)
-        self._pause_btn.setEnabled(False)
-        self._pause_btn.setCursor(Qt.PointingHandCursor)
         self._pause_btn.clicked.connect(self._on_pause)
-        btn_layout.addWidget(self._pause_btn)
-
-        self._stop_btn = QPushButton("Stop && Save")
-        self._stop_btn.setMinimumHeight(44)
-        self._stop_btn.setEnabled(False)
-        self._stop_btn.setCursor(Qt.PointingHandCursor)
-        self._stop_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #10b981; color: #0d1117;
-                border: none; border-radius: 8px;
-                padding: 8px 24px; font-weight: 700; font-size: 12px;
-            }
-            QPushButton:hover { background-color: #34d399; }
-            QPushButton:disabled { background-color: #1f2937; color: #4b5563; }
-        """)
+        self._stop_btn = QPushButton("Stop && save")
+        self._stop_btn.setObjectName("start_btn")
         self._stop_btn.clicked.connect(self._on_stop)
-        btn_layout.addWidget(self._stop_btn)
-
-        self._clear_btn = QPushButton("Clear")
-        self._clear_btn.setMinimumHeight(44)
-        self._clear_btn.setCursor(Qt.PointingHandCursor)
-        self._clear_btn.clicked.connect(self._on_clear)
-        btn_layout.addWidget(self._clear_btn)
-
-        btn_layout.addStretch()
-
-        # Processing indicator — animated waveform
-        from ..widgets.waveform_indicator import WaveformIndicator
-        self._processing_indicator = WaveformIndicator(color="#ef4444")
-        self._processing_indicator.stop()
-        btn_layout.addWidget(self._processing_indicator)
-
-        self._elapsed_label = QLabel("00:00")
-        self._elapsed_label.setStyleSheet(
-            "color: #e6edf3; font-size: 16px; font-weight: 700; padding: 0 16px;"
-        )
-        btn_layout.addWidget(self._elapsed_label)
-
-        self.content_layout.addLayout(btn_layout)
-
-        # --- Status ---
-        self._status_label = QLabel("Ready. Click 'Start Recording' to begin.")
-        self._status_label.setStyleSheet("color: #8b949e; font-size: 11px; padding: 4px 0;")
-        self.content_layout.addWidget(self._status_label)
-
-        # --- Live transcript ---
-        transcript_group = QGroupBox("📋 Live Transcript")
-        transcript_layout = QVBoxLayout(transcript_group)
-        transcript_layout.setContentsMargins(14, 16, 14, 14)
-
-        self._transcript_edit = QTextEdit()
-        self._transcript_edit.setReadOnly(True)
-        self._transcript_edit.setStyleSheet("""
-            QTextEdit {
-                background-color: #0d1117; color: #e6edf3;
-                border: 1px solid #21262d; border-radius: 8px;
-                padding: 12px; font-size: 12px;
-            }
-        """)
-        self._transcript_edit.setPlaceholderText(
-            "Transcript will appear here as you speak…\n\n"
-            "Audio is captured in sentence-like chunks (pause-based by default —\n"
-            "adjust in Live Settings) and transcribed. There is a\n"
-            "1-3 second delay after each chunk."
-        )
-        transcript_layout.addWidget(self._transcript_edit)
-
-        # Export buttons
-        export_row = QHBoxLayout()
-        export_row.setSpacing(6)
-
-        b_txt = QPushButton("Export TXT")
-        b_txt.clicked.connect(lambda: self._export("txt"))
-        b_srt = QPushButton("Export SRT")
-        b_srt.clicked.connect(lambda: self._export("srt"))
-        b_json = QPushButton("Export JSON")
-        b_json.clicked.connect(lambda: self._export("json"))
-        b_copy = QPushButton("Copy")
-        b_copy.clicked.connect(self._copy_transcript)
-
-        for b in (b_txt, b_srt, b_json, b_copy):
+        for b in (self._start_btn, self._stop_btn, self._pause_btn):
             b.setCursor(Qt.PointingHandCursor)
-            b.setStyleSheet("""
-                QPushButton {
-                    background-color: #21262d; color: #e5e7eb;
-                    border: 1px solid #30363d; border-radius: 6px;
-                    padding: 6px 12px; font-size: 11px;
-                }
-                QPushButton:hover { border-color: #10b981; color: #10b981; }
-            """)
-            export_row.addWidget(b)
-        export_row.addStretch()
+            row.addWidget(b)
+        self._pause_btn.setMinimumHeight(36)
+        self._elapsed_label = QLabel()
+        self._elapsed_label.setStyleSheet("font-size: 16px; font-weight: 700;")
+        row.addWidget(self._elapsed_label)
+        self._status_label = QLabel()
+        self._status_label.setObjectName("caption")
+        self._status_label.setWordWrap(True)
+        row.addWidget(self._status_label, 1)
+        self.content_layout.addLayout(row)
 
-        self._char_count_label = QLabel("0 chars")
-        self._char_count_label.setStyleSheet("color: #8b949e; font-size: 10px;")
-        export_row.addWidget(self._char_count_label)
-
-        transcript_layout.addLayout(export_row)
-
-        # --- Waveform display (shows the actual recorded audio) ---
-        # The waveform is an architectural component, not a UI widget — it
-        # reads from a WaveformModel that's fed the SAME PCM stream as the
-        # WAV recording (no double decode). The model is the single source
-        # of truth for waveform display across Live Recording, Playback, and
-        # Conversation Review. Inserted between the transcript and the page
-        # bottom so it stays visually prominent while the transcript scrolls.
-        wf_group = QGroupBox("🎤 Recording Waveform")
-        wf_layout = QVBoxLayout(wf_group)
-        wf_layout.setContentsMargins(8, 10, 8, 8)
-        self._waveform_widget = WaveformWidget(color="#10b981")
-        self._waveform_widget.setMinimumHeight(80)
-        wf_layout.addWidget(self._waveform_widget)
-        
-        # Play/Pause button row (below the waveform)
-        wf_btn_row = QHBoxLayout()
-        self._play_btn = QPushButton("▶ Play")
-        self._play_btn.setMinimumHeight(32)
-        self._play_btn.setCursor(Qt.PointingHandCursor)
-        self._play_btn.setEnabled(False)  # enabled after recording stops
-        self._play_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #10b981; color: #0d1117;
-                border: none; border-radius: 6px;
-                padding: 4px 16px; font-weight: 600; font-size: 11px;
-            }
-            QPushButton:hover { background-color: #34d399; }
-            QPushButton:disabled { background-color: #1f2937; color: #4b5563; }
-        """)
+        # The sound that is being recorded; afterwards it can be played.
+        self._sound = QWidget()
+        sound = QHBoxLayout(self._sound)
+        sound.setContentsMargins(0, 0, 0, 0)
+        self._play_btn = QPushButton("Play")
         self._play_btn.clicked.connect(self._on_play_clicked)
-        wf_btn_row.addWidget(self._play_btn)
-        
-        self._stop_play_btn = QPushButton("⏹ Stop")
-        self._stop_play_btn.setMinimumHeight(32)
-        self._stop_play_btn.setCursor(Qt.PointingHandCursor)
-        self._stop_play_btn.setEnabled(False)
-        self._stop_play_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #21262d; color: #e6edf3;
-                border: none; border-radius: 6px;
-                padding: 4px 16px; font-weight: 600; font-size: 11px;
-            }
-            QPushButton:hover { background-color: #30363d; }
-            QPushButton:disabled { background-color: #1f2937; color: #4b5563; }
-        """)
-        self._stop_play_btn.clicked.connect(self._on_stop_play_clicked)
-        wf_btn_row.addWidget(self._stop_play_btn)
-        
-        wf_btn_row.addStretch()
-        wf_layout.addLayout(wf_btn_row)
-        
-        self.content_layout.addWidget(wf_group)
+        sound.addWidget(self._play_btn)
+        self._waveform_widget = WaveformWidget()
+        self._waveform_widget.setFixedHeight(70)
+        self._waveform_widget.playback_finished.connect(lambda: self._play_btn.setText("Play"))
+        sound.addWidget(self._waveform_widget, 1)
+        self._sound.hide()
+        self.content_layout.addWidget(self._sound)
 
-        self._transcript_edit.setMinimumHeight(120)
-        self.content_layout.addWidget(transcript_group, 1)
+        self._panel = TranscriptPanel(
+            self.ctx, "The text appears here while you speak. "
+                      "Who said what is worked out when you stop.")
+        self._transcript_edit = self._panel.text
+        self.content_layout.addWidget(self._panel, 1)
 
-        # Store segments for export
         self._segments: list = []
         self._full_text: str = ""
+        self._show_buttons(recording=False)
 
-    # ============================================================ LIVE SETTINGS
-    _LABEL_STYLE = "color: #8b949e; font-size: 11px;"
+    def _choice(self, key: str, options: list) -> QComboBox:
+        """A list of plain-language choices for a number in the settings."""
+        combo = QComboBox()
+        for text, value in options:
+            combo.addItem(text, value)
+        saved = float(self.ctx.settings.get(key))
+        combo.setCurrentIndex(min(range(len(options)), key=lambda i: abs(options[i][1] - saved)))
+        combo.currentIndexChanged.connect(
+            lambda _: self.ctx.settings.set(key, combo.currentData()))
+        return combo
 
-    def _build_live_settings(self) -> QGroupBox:
-        """Build the configurable Live Mode settings panel.
-
-        Layout (QGridLayout, 4 columns):
-          Row 0: Chunking strategy  | VAD aggressiveness
-          Row 1: Silence threshold  | Pause duration (ms)
-          Row 2: Min chunk (s)      | Max chunk (s)
-          Row 3: Auto-pause on silence (checkbox, spans all 4 columns)
-
-        All settings persist to ctx.settings with ``live_`` prefix and are
-        re-read on every "Start Recording" click.
-        """
-        group = QGroupBox("🎙️ Live Settings")
-        group.setToolTip(
-            "Microphone capture and chunking settings.\n\n"
-            "These settings control how audio is recorded and split into\n"
-            "chunks before being sent to the speech model."
-        )
-        layout = QGridLayout(group)
-        layout.setContentsMargins(14, 16, 14, 14)
-        layout.setHorizontalSpacing(12)
-        layout.setVerticalSpacing(10)
-
-        # ---- Row 0: chunking strategy + VAD aggressiveness preset ----
-        layout.addWidget(QLabel("Chunking strategy:"), 0, 0)
-        self._chunking_combo = QComboBox()
-        self._chunking_combo.addItem("Pause-based (sentence chunks)", "pause")
-        self._chunking_combo.addItem("Fixed interval", "fixed")
-        self._chunking_combo.setToolTip(
-            "Pause-based: emits a chunk when a sustained silence is detected "
-            "(sentence-like chunks, recommended).\n"
-            "Fixed interval: emits every N seconds (legacy behavior, cuts "
-            "speakers mid-sentence)."
-        )
-        self._chunking_combo.currentIndexChanged.connect(
-            self._on_chunking_strategy_changed
-        )
-        layout.addWidget(self._chunking_combo, 0, 1)
-
-        layout.addWidget(QLabel("VAD aggressiveness:"), 0, 2)
-        self._vad_combo = QComboBox()
-        self._vad_combo.addItem("Low", 0.01)
-        self._vad_combo.addItem("Medium", 0.02)
-        self._vad_combo.addItem("High", 0.04)
-        self._vad_combo.setToolTip(
-            "Preset that adjusts the silence threshold.\n"
-            "Low (0.01): only loud audio counts as speech — best for quiet "
-            "rooms.\n"
-            "Medium (0.02): balanced (default).\n"
-            "High (0.04): very sensitive — best for noisy environments, but "
-            "may treat background noise as speech."
-        )
-        self._vad_combo.setCurrentIndex(1)  # Medium = 0.02 default
-        self._vad_combo.currentIndexChanged.connect(
-            self._on_vad_aggressiveness_changed
-        )
-        layout.addWidget(self._vad_combo, 0, 3)
-
-        # ---- Row 1: silence threshold + pause duration ----
-        layout.addWidget(QLabel("Silence threshold:"), 1, 0)
-        self._silence_threshold_spin = QDoubleSpinBox()
-        self._silence_threshold_spin.setRange(0.001, 0.5)
-        self._silence_threshold_spin.setSingleStep(0.005)
-        self._silence_threshold_spin.setDecimals(4)
-        self._silence_threshold_spin.setValue(0.02)
-        self._silence_threshold_spin.setToolTip(
-            "RMS energy level below which audio is considered silence. "
-            "Lower = only loud audio counts as speech.\n"
-            "Typical values: 0.01 (quiet room), 0.02 (normal), 0.04 (noisy)."
-        )
-        self._silence_threshold_spin.valueChanged.connect(self._save_live_settings)
-        layout.addWidget(self._silence_threshold_spin, 1, 1)
-
-        layout.addWidget(QLabel("Pause duration (ms):"), 1, 2)
-        self._pause_duration_spin = QSpinBox()
-        self._pause_duration_spin.setRange(200, 2000)
-        self._pause_duration_spin.setSingleStep(50)
-        self._pause_duration_spin.setValue(700)
-        self._pause_duration_spin.setToolTip(
-            "How long silence must last to trigger a new chunk "
-            "(sentence boundary).\nLower = more chunks (faster feedback, "
-            "but may split sentences). Higher = fewer chunks (slower "
-            "feedback, but more complete sentences)."
-        )
-        self._pause_duration_spin.valueChanged.connect(self._save_live_settings)
-        layout.addWidget(self._pause_duration_spin, 1, 3)
-
-        # ---- Row 2: min chunk + max chunk ----
-        layout.addWidget(QLabel("Min chunk (s):"), 2, 0)
-        self._min_chunk_spin = QDoubleSpinBox()
-        self._min_chunk_spin.setRange(0.3, 3.0)
-        self._min_chunk_spin.setSingleStep(0.1)
-        self._min_chunk_spin.setDecimals(2)
-        self._min_chunk_spin.setValue(0.5)
-        self._min_chunk_spin.setToolTip(
-            "Minimum speech length before a chunk can be emitted.\n"
-            "Prevents transcribing tiny noise bursts as separate chunks."
-        )
-        self._min_chunk_spin.valueChanged.connect(self._save_live_settings)
-        layout.addWidget(self._min_chunk_spin, 2, 1)
-
-        layout.addWidget(QLabel("Max chunk (s):"), 2, 2)
-        self._max_chunk_spin = QSpinBox()
-        self._max_chunk_spin.setRange(5, 60)
-        self._max_chunk_spin.setSingleStep(1)
-        self._max_chunk_spin.setValue(30)
-        self._max_chunk_spin.setToolTip(
-            "Hard cap on chunk length — emits even without a pause.\n"
-            "Prevents unbounded buffering for long uninterrupted speech.\n"
-            "In 'Fixed interval' mode, this becomes the fixed chunk interval."
-        )
-        self._max_chunk_spin.valueChanged.connect(self._save_live_settings)
-        layout.addWidget(self._max_chunk_spin, 2, 3)
-
-        # ---- Row 3: auto-pause on silence (spans all columns) ----
-        self._auto_pause_check = QCheckBox(
-            "Auto-pause on silence — pause recording when sustained silence "
-            "is detected for >3s"
-        )
-        self._auto_pause_check.setToolTip(
-            "When enabled, recording auto-pauses when sustained silence is "
-            "detected for >3s (after speech has been seen).\n"
-            "Click Resume to continue. Useful for hands-free operation."
-        )
-        self._auto_pause_check.stateChanged.connect(self._save_live_settings)
-        layout.addWidget(self._auto_pause_check, 3, 0, 1, 4)
-        group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-
-        # Apply consistent muted styling to all labels in this group.
-        for i in range(layout.count()):
-            item = layout.itemAt(i)
-            w = item.widget() if item is not None else None
-            if isinstance(w, QLabel):
-                w.setStyleSheet(self._LABEL_STYLE)
-
-        # Make the combo/spin boxes a reasonable width.
-        for w in (
-            self._chunking_combo, self._vad_combo,
-            self._silence_threshold_spin, self._pause_duration_spin,
-            self._min_chunk_spin, self._max_chunk_spin,
-        ):
-            w.setMinimumWidth(160)
-
-        # Load saved settings (after widgets exist).
-        self._load_live_settings()
-
-        return group
-
-    def _load_live_settings(self) -> None:
-        """Restore live settings from ctx.settings (``live_`` prefix)."""
-        s = self.ctx.settings
-
-        strategy = s.get("live_chunking_strategy", "pause")
-        idx = 0 if strategy == "pause" else 1
-        self._chunking_combo.blockSignals(True)
-        self._chunking_combo.setCurrentIndex(idx)
-        self._chunking_combo.blockSignals(False)
-
-        threshold = float(s.get("live_silence_threshold", 0.02))
-        self._silence_threshold_spin.blockSignals(True)
-        self._silence_threshold_spin.setValue(threshold)
-        self._silence_threshold_spin.blockSignals(False)
-        self._sync_vad_preset(threshold)
-
-        self._pause_duration_spin.blockSignals(True)
-        self._pause_duration_spin.setValue(int(s.get("live_pause_duration_ms", 700)))
-        self._pause_duration_spin.blockSignals(False)
-
-        self._min_chunk_spin.blockSignals(True)
-        self._min_chunk_spin.setValue(float(s.get("live_min_chunk_duration_s", 0.5)))
-        self._min_chunk_spin.blockSignals(False)
-
-        self._max_chunk_spin.blockSignals(True)
-        self._max_chunk_spin.setValue(int(s.get("live_max_chunk_duration_s", 30)))
-        self._max_chunk_spin.blockSignals(False)
-
-        self._auto_pause_check.blockSignals(True)
-        self._auto_pause_check.setChecked(
-            bool(s.get("live_auto_pause_on_silence", False))
-        )
-        self._auto_pause_check.blockSignals(False)
-
-        # Apply the strategy-dependent tooltip on the max-chunk spin.
-        self._on_chunking_strategy_changed(self._chunking_combo.currentIndex())
-
-    def _save_live_settings(self, *args) -> None:
-        """Persist live settings to ctx.settings (called on every change)."""
-        s = self.ctx.settings
-        s.set("live_chunking_strategy", self._chunking_combo.currentData() or "pause")
-        s.set("live_silence_threshold", float(self._silence_threshold_spin.value()))
-        s.set("live_pause_duration_ms", int(self._pause_duration_spin.value()))
-        s.set("live_min_chunk_duration_s", float(self._min_chunk_spin.value()))
-        s.set("live_max_chunk_duration_s", int(self._max_chunk_spin.value()))
-        s.set("live_auto_pause_on_silence", bool(self._auto_pause_check.isChecked()))
-
-    def _sync_vad_preset(self, threshold: float) -> None:
-        """Pick the closest VAD aggressiveness preset for ``threshold``.
-
-        Blocks signals so this doesn't recurse into
-        ``_on_vad_aggressiveness_changed`` (which would overwrite the
-        user's fine-grained threshold with the preset value)."""
-        presets = [(0, 0.01), (1, 0.02), (2, 0.04)]  # (combo index, value)
-        closest_idx, _ = min(presets, key=lambda p: abs(p[1] - threshold))
-        self._vad_combo.blockSignals(True)
-        self._vad_combo.setCurrentIndex(closest_idx)
-        self._vad_combo.blockSignals(False)
-
-    @Slot(int)
-    def _on_chunking_strategy_changed(self, _idx: int) -> None:
-        """React to chunking strategy change: update max-chunk tooltip + save."""
-        strategy = self._chunking_combo.currentData() or "pause"
-        if strategy == "fixed":
-            self._max_chunk_spin.setToolTip(
-                "Fixed chunk interval — emit every N seconds (legacy behavior)."
-            )
-        else:
-            self._max_chunk_spin.setToolTip(
-                "Hard cap on chunk length — emits even without a pause.\n"
-                "Prevents unbounded buffering for long uninterrupted speech."
-            )
-        self._save_live_settings()
-
-    @Slot(int)
-    def _on_vad_aggressiveness_changed(self, _idx: int) -> None:
-        """VAD preset changed → update the silence threshold spinbox.
-
-        The spinbox's valueChanged signal then persists the new threshold
-        via ``_save_live_settings``."""
-        threshold = self._vad_combo.currentData()
-        if threshold is not None:
-            self._silence_threshold_spin.setValue(float(threshold))
-
-    @Slot()
-    def _on_auto_paused(self) -> None:
-        """Auto-pause was triggered by sustained silence in the capture worker.
-
-        Don't fully pause the capture worker — keep it running in "listening"
-        mode so it can detect speech and auto-resume. The worker has already
-        set ``_auto_paused_listening = True`` inside ``_process_frames`` (the
-        audio callback thread). Here we just update the UI — the worker
-        continues to receive audio but doesn't buffer/emit chunks until
-        speech is detected (which fires ``auto_resumed``).
-        """
-        if self._capture_worker is None:
-            return
-        # NOTE: do NOT call self._capture_worker.pause() — that would set
-        # _paused=True, causing audio_callback to return early before the
-        # listening-mode RMS check runs. The worker stays running; only the
-        # _auto_paused_listening flag (set inside the worker thread) gates
-        # buffering/chunk-emit.
-        self._pause_btn.setText("Resume")
-        self._status_label.setText(
-            "⏸️ Auto-paused (sustained silence >3s). "
-            "Listening for speech…"
-        )
-        self.log("⏸️ Auto-paused on silence (>3s). Listening for speech…")
-
-    @Slot()
-    def _on_auto_resumed(self) -> None:
-        """Auto-resume was triggered by speech detection after auto-pause.
-
-        The capture worker detected speech (RMS energy >= threshold) while
-        in listening mode and emitted ``auto_resumed``. Update the UI back
-        to "Recording…" — the worker has already exited listening mode and
-        resumed normal buffering/chunk-emit.
-        """
+    def _show_buttons(self, recording: bool) -> None:
+        self._start_btn.setVisible(not recording)
+        self._start_btn.setEnabled(not recording)
+        for b in (self._pause_btn, self._stop_btn):
+            b.setVisible(recording)
+            b.setEnabled(recording)
         self._pause_btn.setText("Pause")
-        self._status_label.setText("🎤 Recording…")
-        self.log("▶️ Auto-resumed — speech detected.")
+        self._options.setEnabled(not recording)
+        self._play_btn.setVisible(not recording)
 
-    # ============================================================ ACTIONS
-    @Slot()
+    def _fill_microphones(self) -> None:
+        """Windows lists every microphone once per sound system. DirectSound
+        gives the full names and accepts any sample rate."""
+        self._device_combo.blockSignals(True)
+        self._device_combo.clear()
+        self._device_combo.addItem("The one set in Windows", None)
+        try:
+            import sounddevice as sd
+            sd._terminate()                        # it only lists what was there
+            sd._initialize()                       # when it was initialised
+            apis = sd.query_hostapis()
+            api = next((a for a in apis if "DirectSound" in a["name"]), apis[0])
+            for i in api["devices"]:
+                device = sd.query_devices(i)
+                if device["max_input_channels"] > 0 and i != api["default_input_device"]:
+                    self._device_combo.addItem(device["name"].strip(), i)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Could not list the microphones: %s", e)
+        saved = self.ctx.settings.get("live_microphone")
+        self._device_combo.setCurrentIndex(max(0, self._device_combo.findText(saved)))
+        self._device_combo.blockSignals(False)
+
     @staticmethod
     def _recording_dir(save_audio: bool, custom_dir: str) -> str:
         """Kept recordings go to the chosen folder or Music, never to Temp:
@@ -1506,40 +1078,23 @@ class LivePage(BasePage):
         """The engines did not load: go back to the idle state."""
         self._is_recording = False
         self._elapsed_timer.stop()
-        self._processing_indicator.stop()
-        if self._waveform_widget is not None:
-            self._waveform_widget.stop_live()
-        self._start_btn.setEnabled(True)
-        self._pause_btn.setEnabled(False)
-        self._stop_btn.setEnabled(False)
+        self._waveform_widget.stop_live()
+        self._sound.hide()
+        self._show_buttons(recording=False)
         self._on_error(error)
 
     def _on_start(self):
         if self._is_recording or getattr(self, "_stopping", False):
             return
         if self._transcribe_worker is not None and self._transcribe_worker.isRunning():
-            self.log("The previous recording is still being processed.")
+            self._status_label.setText("The previous recording is still being saved.")
             return
         # A new recording starts empty; the last one is in the History.
-        self._on_clear()
+        self._panel.show_entry(None)
+        self._segments = []
+        self._full_text = ""
 
         lang = self._lang_combo.currentData() or "auto"
-
-        # Read the current Live Settings and pass them to the capture worker.
-        # In "fixed" mode, the Max chunk setting is reused as the fixed
-        # chunk interval (per the spec — old behavior).
-        strategy = self._chunking_combo.currentData() or "pause"
-        max_chunk_s = float(self._max_chunk_spin.value())
-        capture_kwargs = dict(
-            language=lang,
-            chunking_strategy=strategy,
-            silence_threshold=float(self._silence_threshold_spin.value()),
-            pause_duration_ms=int(self._pause_duration_spin.value()),
-            min_chunk_duration_s=float(self._min_chunk_spin.value()),
-            max_chunk_duration_s=max_chunk_s,
-            fixed_chunk_duration_s=max_chunk_s,  # reused as fixed interval
-            auto_pause_on_silence=bool(self._auto_pause_check.isChecked()),
-        )
 
         # Create the waveform model for this session. The model is fed the
         # SAME PCM stream as the capture worker's chunk buffer (no double
@@ -1567,17 +1122,10 @@ class LivePage(BasePage):
         self._waveform_model.audio_path = wav_path
         self._save_audio_after_stop = save_audio
 
-        # Apply waveform color from settings
-        wf_color = str(self.ctx.settings.get("live_waveform_color", "#10b981") or "#10b981")
-        if self._waveform_widget is not None:
-            self._waveform_widget.set_color(wf_color)
-            self._waveform_widget.set_model(self._waveform_model)
-            # Start live updates — the widget auto-scrolls to show the latest
-            # audio at 30fps. The waveform will be empty until the capture
-            # worker starts feeding samples (after model_ready fires).
-            self._waveform_widget.start_live()
-            self._waveform_widget.setVisible(
-                bool(self.ctx.settings.get("live_show_waveform", True)))
+        self._waveform_widget.stop()
+        self._waveform_widget.set_model(self._waveform_model)
+        self._waveform_widget.start_live()
+        self._sound.show()
 
         # Start transcribe worker first (loads model)
         self._transcribe_worker = LiveTranscribeWorker(language=lang)
@@ -1599,62 +1147,58 @@ class LivePage(BasePage):
 
         # Start capture worker — will be started when model_ready signal fires
         self._capture_worker = LiveCaptureWorker(
-            **capture_kwargs,
+            language=lang,
+            silence_threshold=self._room_combo.currentData(),
+            pause_duration_ms=self._pace_combo.currentData(),
+            max_chunk_duration_s=LONGEST_PIECE[self._pace_combo.currentData()],
+            device=self._device_combo.currentData(),
             waveform_model=self._waveform_model,
             wav_output_path=wav_path,
         )
         self._capture_worker.chunk_ready.connect(self._on_chunk_ready)
         self._capture_worker.status_update.connect(self._on_status)
-        self._capture_worker.error.connect(self._on_error)
-        self._capture_worker.auto_paused.connect(self._on_auto_paused)
-        self._capture_worker.auto_resumed.connect(self._on_auto_resumed)
+        self._capture_worker.error.connect(self._on_microphone_error)
 
         self._is_recording = True
-        self._start_btn.setEnabled(False)
-        self._pause_btn.setEnabled(True)
-        self._stop_btn.setEnabled(True)
+        self._show_buttons(recording=True)
+        self._pause_btn.setEnabled(False)          # until the microphone is on
         self._start_time = time.time()
-        self._elapsed_timer.start(1000)
-        self._processing_indicator.start()
-
-        self._status_label.setText("Loading the speech model… (capture starts when ready)")
-        self.log("🔴 Live recording started.")
+        self._elapsed_label.setText("0:00")
+        self._elapsed_timer.start(500)
+        self._status_label.setText("Getting ready… Wait with speaking.")
 
     def _start_capture(self):
-        """Called when the model is ready — starts microphone capture."""
+        """The engines are loaded: switch the microphone on."""
         if self._capture_worker and self._is_recording:
+            self._start_time = time.time()
             self._capture_worker.start()
-            self._status_label.setText("🎤 Listening… Speak into your microphone.")
+            self._pause_btn.setEnabled(True)
+            self._status_label.setText("Listening. Speak into the microphone.")
+
+    @Slot(str)
+    def _on_microphone_error(self, error: str) -> None:
+        if not self._is_recording or self._waveform_model.duration > 0:
+            self._on_error(error)                  # Stop saves what there is
+            return
+        logger.error("Live: %s", error)
+        self._transcribe_worker.stop()
+        self._on_load_failed("")
+        self._status_label.setText(
+            "The microphone could not be switched on. Connect one, or choose another above.")
+        self._fill_microphones()
 
     @Slot()
     def _on_pause(self):
-        if self._capture_worker:
-            # Resume from EITHER manual pause OR auto-pause listening mode:
-            #   - is_paused     → manual pause (_paused=True, stream alive
-            #                     but audio_callback returns early)
-            #   - is_auto_paused → auto-pause listening mode (_auto_paused=True,
-            #                      _auto_paused_listening=True, _paused=False,
-            #                      stream alive + receiving audio for RMS checks
-            #                      but not buffering/emit)
-            # In BOTH cases, resume() clears _paused + _auto_paused +
-            # _auto_paused_listening and queues a silence-state reset.
-            # The InputStream is NOT restarted — it stayed alive through the
-            # pause (CallbackStop is only raised on Stop, not on pause).
-            if self._capture_worker.is_paused or self._capture_worker.is_auto_paused:
-                self._capture_worker.resume()
-                # Defensive: clear the auto-pause flags explicitly (resume()
-                # already does this, but we want to be sure the next click
-                # of the button reflects the actual worker state).
-                self._capture_worker._auto_paused = False
-                self._capture_worker._auto_paused_listening = False
-                self._pause_btn.setText("Pause")
-                self._status_label.setText("🎤 Recording…")
-                self.log("▶️ Recording resumed.")
-            else:
-                self._capture_worker.pause()
-                self._pause_btn.setText("Resume")
-                self._status_label.setText("⏸️ Paused.")
-                self.log("⏸️ Recording paused.")
+        if self._capture_worker is None:
+            return
+        if self._capture_worker.is_paused:
+            self._capture_worker.resume()
+            self._pause_btn.setText("Pause")
+            self._status_label.setText("Listening. Speak into the microphone.")
+        else:
+            self._capture_worker.pause()
+            self._pause_btn.setText("Continue")
+            self._status_label.setText("Paused. Nothing is recorded now.")
 
     @Slot()
     def _on_stop(self):
@@ -1702,8 +1246,7 @@ class LivePage(BasePage):
         recorded_s = time.time() - self._start_time
         # Reset Phase 2 flag — clean state for this session's finalization.
         self._finalization_complete = False
-        self._status_label.setText("⏹️ Stopping — flushing remaining audio…")
-        self.log("⏹️ Stop requested — flushing remaining audio and transcribing…")
+        self._status_label.setText("Finishing the text…")
 
         # ── Step 1: Stop the capture worker ────────────────────────────
         # This causes it to exit its main loop and run the ``finally`` block
@@ -1719,7 +1262,7 @@ class LivePage(BasePage):
                 self._capture_worker.wait(50)  # non-blocking-ish: 50ms granularity
                 QApplication.processEvents()   # deliver queued chunk_ready signals
             if self._capture_worker.isRunning():
-                self.log("⚠️ Capture worker didn't stop in 5s — terminating.")
+                logger.warning("The microphone did not stop in 5 s")
                 self._capture_worker.terminate()
                 self._capture_worker.wait(1000)
         # Process any final signals from the capture thread
@@ -1787,36 +1330,14 @@ class LivePage(BasePage):
         # regions, word markers, playback cursor) can attach as markers.
         if self._waveform_model:
             self._waveform_model.finalize()
-        if self._waveform_widget is not None:
-            self._waveform_widget.stop_live()
-            # Enable the Play button now that recording is stopped
-            if self._waveform_widget.can_play():
-                self._play_btn.setEnabled(True)
-                self.log(f"🔊 Audio recording saved for playback: {self._wav_output_path}")
-
+        self._waveform_widget.stop_live()
         self._elapsed_timer.stop()
-        self._processing_indicator.stop()
-        self._start_btn.setEnabled(True)
-        self._pause_btn.setEnabled(False)
-        self._pause_btn.setText("Pause")
-        self._stop_btn.setEnabled(False)
-
-        # ── Step 4: Save to history (now with final speaker-attributed segments) ──
-        # By this point, ``_on_segments_final`` has REPLACED ``self._segments``
-        # with the final segments (speakers filled in by Pyannote + M2). If
-        # Phase 2 was skipped/failed/timed out, ``self._segments`` still has
-        # the provisional Phase 1 segments (speaker=None) — graceful fallback.
-        speaker_count = len({s.get("speaker") for s in self._segments if s.get("speaker")})
-
+        self._show_buttons(recording=False)
+        self._play_btn.setText("Play")
         self._status_label.setText(
-            f"Stopped. {len(self._segments)} segments, {len(self._full_text)} chars"
-            + (f", {speaker_count} speaker(s)." if speaker_count else ".")
-        )
-        self.log(
-            f"⏹️ Live recording stopped. {len(self._segments)} segments, "
-            f"{len(self._full_text)} chars"
-            + (f", {speaker_count} speakers detected." if speaker_count else ".")
-        )
+            "Saved. You find it later in the History." if self._full_text else
+            "Nothing was heard. Check which microphone is chosen above, or choose "
+            "“Quiet room” if you speak softly.")
 
         # Save to history
         if self._full_text:
@@ -1830,6 +1351,9 @@ class LivePage(BasePage):
                     waveform_data = self._waveform_model.to_serializable()
                 except Exception:
                     pass  # don't fail the save if serialization fails
+            language = self._lang_combo.currentData()
+            if language == "auto":
+                language = next((s["language"] for s in self._segments if s.get("language")), "auto")
             entry = HistoryEntry(
                 id=str(uuid.uuid4()),
                 timestamp=time.time(),
@@ -1837,59 +1361,37 @@ class LivePage(BasePage):
                 file_path=self._wav_output_path if self._save_audio_after_stop else "",
                 model_id="pipeline-live",
                 model_name="Canary — Live",
-                language=self._lang_combo.currentData() or "auto",
+                language=language,
                 task="transcribe",
                 text=self._full_text,
                 segments=self._segments,
-                duration_seconds=recorded_s,
+                duration_seconds=self._waveform_model.duration or recorded_s,
                 processing_seconds=time.time() - self._start_time,
                 chars=len(self._full_text),
                 engine="pipeline-live",
                 waveform_data=waveform_data,
             )
             self.ctx.history_store.add(entry)
-            self.ctx.set_last_transcript(self._full_text, self._segments, "live_session")
-            self.log("💾 Live session saved to history.")
+            self._panel.show_entry(entry)
         if not self._save_audio_after_stop:
             self._discard_recording()
 
     def _discard_recording(self) -> None:
         """Delete the WAV file: saving the audio is switched off."""
         import os
-        self._play_btn.setEnabled(False)
+        self._sound.hide()
         try:
             os.remove(self._wav_output_path)
         except OSError as e:
-            self.log(f"Could not delete the temporary recording: {e}")
+            logger.warning("Could not delete the temporary recording: %s", e)
 
     @Slot()
     def _on_play_clicked(self) -> None:
-        """Play/pause the recorded audio."""
-        if self._waveform_widget is None:
-            return
         if self._waveform_widget.is_playing:
             self._waveform_widget.pause()
-            self._play_btn.setText("▶ Play")
         else:
             self._waveform_widget.play()
-            self._play_btn.setText("⏸ Pause")
-            self._stop_play_btn.setEnabled(True)
-
-    @Slot()
-    def _on_stop_play_clicked(self) -> None:
-        """Stop playback and reset cursor."""
-        if self._waveform_widget is None:
-            return
-        self._waveform_widget.stop()
-        self._play_btn.setText("▶ Play")
-        self._stop_play_btn.setEnabled(False)
-
-    @Slot()
-    def _on_clear(self):
-        self._transcript_edit.clear()
-        self._segments = []
-        self._full_text = ""
-        self._char_count_label.setText("0 chars")
+        self._play_btn.setText("Pause" if self._waveform_widget.is_playing else "Play")
 
     @Slot(np.ndarray, float)
     def _on_chunk_ready(self, chunk: np.ndarray, start_time: float):
@@ -1926,7 +1428,6 @@ class LivePage(BasePage):
             "placeholder": True,
         })
         self._full_text = self._transcript_edit.toPlainText()
-        self._char_count_label.setText(f"{len(self._full_text)} chars")
 
     @Slot(list, float, float)
     def _on_segments_ready(self, segments: list, start: float, end: float):
@@ -1963,8 +1464,7 @@ class LivePage(BasePage):
     @Slot()
     def _on_finalization_started(self) -> None:
         """Phase 2 has begun — Pyannote is running on the full recording."""
-        self._status_label.setText("🔊 Running speaker diarization on full recording…")
-        self.log("🔊 Phase 2: Running Pyannote on the complete recording…")
+        self._status_label.setText("Working out who said what…")
         self._finalization_complete = False
 
     @Slot(list)
@@ -1982,12 +1482,8 @@ class LivePage(BasePage):
             seg.get("text", "") for seg in final_segments if seg.get("text")
         ).strip()
         # Re-render the transcript display with speaker labels
-        self._render_transcript_with_speakers(final_segments)
-        self._char_count_label.setText(f"{len(self._full_text)} chars")
+        self._transcript_edit.setHtml(tr.to_html(final_segments))
         self._finalization_complete = True
-        self.log(
-            f"✅ Finalization complete — {len(final_segments)} segments with speakers."
-        )
         # Add speaker region markers to the waveform model. Each segment with
         # a speaker label becomes a colored region on the waveform. The marker
         # system is extensible — future features (word timestamps, search
@@ -1996,37 +1492,22 @@ class LivePage(BasePage):
             from ...audio import WaveformMarker
             # Clear any old markers (from a previous finalization attempt)
             self._waveform_model.clear_markers("speaker")
-            # Speaker color palette (same as Transcription page)
-            SPEAKER_COLORS = [
-                "#10b981", "#f59e0b", "#ec4899", "#06b6d4", "#a78bfa", "#84cc16",
-            ]
-            markers_added = 0
+            colors = {name: tr.COLORS[i % len(tr.COLORS)]
+                      for i, name in enumerate(tr.speakers(final_segments))}
             for seg in final_segments:
                 speaker = seg.get("speaker")
                 if not speaker:
                     continue
                 start = seg.get("start", 0.0)
                 end = seg.get("end", 0.0)
-                # Parse speaker number for color
-                color = "#8b949e"
-                try:
-                    num = int(str(speaker).replace("Speaker", "").strip())
-                    color = SPEAKER_COLORS[(num - 1) % len(SPEAKER_COLORS)]
-                except (ValueError, IndexError):
-                    pass
                 self._waveform_model.add_marker(WaveformMarker(
                     start_time=float(start),
                     end_time=float(end),
                     marker_type="speaker",
-                    color=color,
+                    color=colors[speaker],
                     label=speaker,
                 ))
-                markers_added += 1
-            if markers_added > 0:
-                self.log(f"🎨 Waveform: {markers_added} speaker regions added.")
-                # Trigger a repaint to show the markers
-                if self._waveform_widget is not None:
-                    self._waveform_widget.update()
+            self._waveform_widget.update()
 
     @Slot()
     def _on_finalization_done(self) -> None:
@@ -2037,164 +1518,35 @@ class LivePage(BasePage):
         if not self._finalization_complete:
             self._finalization_complete = True
 
-    def _render_transcript_with_speakers(self, segments: list) -> None:
-        """Re-render the transcript display with speaker labels.
-
-        Called after finalization. Each segment is prefixed with [Speaker N]
-        (or the renamed speaker if the user has set custom names — but for Live
-        mode, speaker rename happens in the Transcription page's Results panel,
-        not here). Segments are color-coded by speaker using HTML.
-        """
-
-        # Speaker color palette (same as Transcription page)
-        SPEAKER_COLORS = ["#10b981", "#f59e0b", "#ec4899", "#06b6d4", "#a78bfa", "#84cc16"]
-
-        self._transcript_edit.clear()
-        cursor = self._transcript_edit.textCursor()
-
-        for i, seg in enumerate(segments):
-            text = seg.get("text", "").strip()
-            if not text:
-                continue
-            speaker = seg.get("speaker")
-
-            if i > 0:
-                cursor.insertText(" ")
-
-            if speaker:
-                # Parse speaker number for color
-                color = "#8b949e"  # default muted
-                try:
-                    num = int(speaker.replace("Speaker ", "").strip())
-                    color = SPEAKER_COLORS[(num - 1) % len(SPEAKER_COLORS)]
-                except (ValueError, IndexError):
-                    pass
-                # Insert colored speaker label
-                cursor.insertHtml(
-                    f'<span style="color: {color}; font-weight: 600;">[{speaker}]</span> '
-                )
-                cursor.insertText(text)
-            else:
-                # No speaker (diarization was skipped/failed)
-                cursor.insertText(text)
-
-        self._transcript_edit.ensureCursorVisible()
-
     @Slot(str)
     def _on_status(self, message: str):
-        self._status_label.setText(message)
-        self.log(f"  🎤 {message}")
+        logger.info("Live: %s", message)
 
     @Slot(dict)
     def _on_engine_status(self, status: dict):
-        """Handle engine status — show warning if diarization is pass-through.
-
-        Only shows the modal warning ONCE per session (not on every live
-        session start) — same pattern as TranscriptionPage. If the worker
-        captured the actual error, it is shown in the dialog.
-        """
-
-        parts = []
-        speaker_error = status.get("speaker_error")
-        speaker_tb = status.get("speaker_traceback")
-
-        for name, impl in status.items():
-            if name in ("speaker_error", "speaker_traceback"):
-                continue
-            if impl == "pass-through":
-                parts.append(f"{name}: pass-through")
-            else:
-                parts.append(f"{name}: {impl}")
-
-        self.log("Engine status: " + " | ".join(parts))
-        if speaker_tb:
-            self.log(f"[Pyannote traceback]\n{speaker_tb}")
-
-        # NOTE: Live mode INTENTIONALLY uses pass-through speaker + alignment
-        # for speed (full diarization per 10s chunk is too slow for real-time).
-        # We do NOT show the diarization warning dialog here - the pass-through
-        # is by design, not a failure. The user can use the Transcription page
-        # with "Speech + speakers" mode for speaker-separated transcripts.
+        if status.get("speaker") == "pass-through":
+            logger.warning("Live: speakers are not told apart: %s", status.get("speaker_error"))
+            self.log("Speakers will not be told apart. See Settings, Speaker recognition.")
 
     @Slot(str)
     def _on_error(self, error: str):
-        self._status_label.setText(f"Error: {error}")
-        self.log(f"Live error: {error}")
+        self._status_label.setText(f"Something went wrong: {error}")
+        logger.error("Live: %s", error)
 
     @Slot()
     def _update_elapsed(self):
-        elapsed = int(time.time() - self._start_time)
-        mins = elapsed // 60
-        secs = elapsed % 60
-        self._elapsed_label.setText(f"{mins:02d}:{secs:02d}")
-
-    def _export(self, fmt: str):
-        if not self._full_text:
-            self.log("Nothing to export.")
+        # The model counts what was really recorded, without the pauses.
+        self._elapsed_label.setText(tr.clock(self._waveform_model.duration))
+        if self._capture_worker.isRunning() or speech_model.is_installed():
             return
-
-        from PySide6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getSaveFileName(
-            self, f"Export {fmt.upper()}", f"live_session.{fmt}",
-            f"{fmt.upper()} (*.{fmt})"
-        )
-        if not path:
-            return
-
-        try:
-            if fmt == "txt":
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(self._full_text)
-            elif fmt == "srt":
-                lines = []
-                for i, seg in enumerate(self._segments, 1):
-                    start_ts = self._srt_ts(seg["start"])
-                    end_ts = self._srt_ts(seg["end"])
-                    lines.append(str(i))
-                    lines.append(f"{start_ts} --> {end_ts}")
-                    # Include speaker label only if a real one exists
-                    # (M1: live mode produces speaker=None, so we just use text).
-                    speaker = seg.get("speaker")
-                    text = seg["text"]
-                    if speaker:
-                        lines.append(f"[{speaker}] {text}")
-                    else:
-                        lines.append(text)
-                    lines.append("")
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write("\n".join(lines))
-            elif fmt == "json":
-                import json
-                data = {
-                    "text": self._full_text,
-                    "segments": self._segments,
-                    "char_count": len(self._full_text),
-                    "segment_count": len(self._segments),
-                }
-                with open(path, "w", encoding="utf-8") as f:
-                    json.dump(data, f, indent=2, ensure_ascii=False)
-
-            self.log(f"Exported {fmt.upper()} -> {path}")
-        except Exception as e:
-            self.log(f"Export failed: {e}")
-
-    def _copy_transcript(self):
-        from PySide6.QtWidgets import QApplication
-        if self._full_text:
-            QApplication.clipboard().setText(self._full_text)
-            self.log("Transcript copied to clipboard.")
-
-    @staticmethod
-    def _srt_ts(seconds: float) -> str:
-        s = max(0.0, float(seconds))
-        h = int(s // 3600)
-        m = int((s % 3600) // 60)
-        sec = int(s % 60)
-        ms = int((s - int(s)) * 1000)
-        return f"{h:02d}:{m:02d}:{sec:02d},{ms:03d}"
+        self._status_label.setText(
+            f"Downloading the speech model, {speech_model.percent()}% of "
+            f"{speech_model.SIZE_TEXT} (only the first time)")
 
     def refresh(self):
-        pass
+        worker = self._capture_worker
+        if not self._is_recording and not (worker and worker.isRunning()):
+            self._fill_microphones()       # one may have been connected since
 
     # Recording goes on when the window is minimised or another page is shown.
     # MainWindow.closeEvent calls shutdown() when the application closes.

@@ -14,28 +14,22 @@ _CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "VibeVoiceStudio"
 _SETTINGS_FILE = _CONFIG_DIR / "app_settings.json"
 
 _DEFAULTS: dict[str, Any] = {
-    "settings_version": 3,
-    "theme": "dark", "ui_language": "en",
-    "download_location": "", "model_cache_location": "",
-    "default_model_id": "", "default_language": "auto",
-    "gpu_preference": "auto", "cpu_fallback": False,
-    "ffmpeg_location": "", "auto_updates": False, "telemetry": False,
+    "settings_version": 4,
+    # Files
+    "default_language": "auto",
     "default_task": "transcribe",
-    "default_export_format": "txt", "export_location": "",
-    # Live recording settings
+    # Live
+    "live_microphone": "",
+    "live_language": "auto",
+    "live_silence_threshold": 0.02,
+    "live_pause_duration_ms": 700,
     "live_save_audio": True,
     "live_audio_save_location": "",
-    "live_show_waveform": True,
-    "live_waveform_color": "#10b981",
+    # Saving a transcript
+    "export_format": "docx",
+    "export_speakers": True,
+    "export_times": True,
 }
-
-# Options that only the earlier Whisper engines had.
-_WHISPER_ONLY = (
-    "asr_engine_id", "crisperwhisper_model_size", "default_beam_size", "default_temperature",
-    "default_chunk_length_s", "default_batch_size", "default_word_timestamps",
-    "default_condition_on_prev_tokens", "default_compression_ratio_threshold",
-    "default_no_speech_threshold", "default_logprob_threshold", "default_max_new_tokens",
-)
 
 
 def _languages() -> tuple[str, ...]:
@@ -50,15 +44,21 @@ class SettingsStore:
 
     def _load(self) -> None:
         saved = load_json(_SETTINGS_FILE, {})
-        # Version 3: Canary replaced the Whisper engines.
-        if saved.get("settings_version", 1) < 3:
-            for key in _WHISPER_ONLY:
-                saved.pop(key, None)
-            saved["default_model_id"] = ""
+        # Version 4: only the options that do something are left.
+        if saved.get("settings_version", 1) < 4:
+            self._keep_token(saved.get("hf_token", ""))
+            saved = {k: v for k, v in saved.items() if k in _DEFAULTS}
             if saved.get("default_language", "auto") not in ("auto", *_languages()):
                 saved["default_language"] = "auto"
-            saved["settings_version"] = 3
+            saved["settings_version"] = 4
         self._data.update(saved)
+
+    @staticmethod
+    def _keep_token(token: str) -> None:
+        """The Hugging Face token has its own file."""
+        from ..downloaders import huggingface_downloader as hub
+        if token and not hub._TOKEN_FILE.exists():
+            hub.save_hf_token(token)
 
     def _save(self) -> None:
         try:

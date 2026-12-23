@@ -33,6 +33,7 @@ class WaveformWidget(QWidget):
     
     # Signal emitted when the user clicks on the waveform (seek playback)
     clicked = Signal(float)  # time in seconds
+    playback_finished = Signal()
     
     def __init__(self, parent=None, color: str = "#10b981"):
         super().__init__(parent)
@@ -191,6 +192,7 @@ class WaveformWidget(QWidget):
         from PySide6.QtMultimedia import QMediaPlayer
         if status == QMediaPlayer.EndOfMedia:
             self._is_playing = False
+            self.playback_finished.emit()
             self._playback_position = 0.0
             self.update()
     

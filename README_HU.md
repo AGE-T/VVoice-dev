@@ -10,9 +10,9 @@ kártyádon.
 
 - Hang- és videófájlok leiratozása egyenként vagy sorban
 - Élő leiratozás mikrofonról; a felvétel a `Zene\VibeVoice Studio` mappába kerül
-- Beszélők megkülönböztetése (Speaker 1, Speaker 2, ...)
+- Beszélők megkülönböztetése; a nevük átírható, két bejegyzés összevonható
 - Szavankénti időzítés
-- Mentés TXT, SRT, VTT, JSON, CSV, Markdown és DOCX formátumba
+- Mentés Word, szöveg, felirat (SRT, VTT), CSV, Markdown és JSON formátumba
 - Kereshető előzmények
 
 ## Mi kell hozzá?
@@ -26,15 +26,15 @@ kártyádon.
 
 Kattints duplán a `run.bat` fájlra. Az első indítás létrehozza a `venv` mappát
 és telepíti a csomagokat, a későbbiek már csak a hiányzókat keresik. A
-beszédmodellt a **Downloads** oldalon lehet letölteni.
+beszédmodellt az első leiratozás tölti le, vagy előre a **Settings** oldal.
 
 ### Beszélők felismerése
 
 A Pyannote-hoz ingyenes Hugging Face token kell: fogadd el a
 [speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
 és a [segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
-feltételeit, majd illeszd be a tokent a Settings oldalon, és nyomd meg a
-**Test Token** gombot. Token nélkül is van leirat, de minden egyetlen beszélő
+feltételeit, majd illeszd be a tokent a Settings oldal **Speaker recognition**
+részébe, és nyomd meg a **Check** gombot. Token nélkül is van leirat, de minden egyetlen beszélő
 alá kerül, és ezt a program jelzi.
 
 ## Beszédmodell

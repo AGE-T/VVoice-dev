@@ -1,504 +1,203 @@
-"""Transcription page: files in, transcript with speakers out.
-
-Every file goes through VAD, Canary and Pyannote (see pipeline/pipeline.py).
-"""
-
+"""Files: add recordings, press Start, read and save the text."""
 from __future__ import annotations
 
 import os
-import re
 import time
 import uuid
-from typing import Optional
 
-from PySide6.QtCore import (
-    Qt,
-    QTimer,
-    Signal,
-    Slot,
-)
-from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDropEvent
+from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtWidgets import (
-    QApplication,
-    QButtonGroup,
-    QCheckBox,
-    QComboBox,
-    QFileDialog,
-    QFrame,
-    QGridLayout,
-    QGroupBox,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QListWidget,
-    QListWidgetItem,
-    QProgressBar,
-    QPushButton,
-    QScrollArea,
-    QSpinBox,
-    QTableWidget,
-    QTableWidgetItem,
-    QTabWidget,
-    QTextEdit,
-    QVBoxLayout,
-    QWidget,
+    QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget,
+    QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QVBoxLayout,
 )
 
 from .base_page import BasePage
 from .pipeline_worker import PipelineWorker
+from ..widgets.transcript_panel import TranscriptPanel
+from ...downloaders import huggingface_downloader as hub, speech_model
 from ...store.history import HistoryEntry
-from ...utils.ffmpeg import (
-    ALL_SUPPORTED_FORMATS,
-    is_supported_file,
-)
+from ...transcript import LANGUAGE_NAMES, clock
+from ...utils.ffmpeg import ALL_SUPPORTED_FORMATS, is_supported_file
 
+LANGUAGE_CODES = list(LANGUAGE_NAMES)
 
-# --------------------------------------------------------------------------
-# Mode definitions — each mode maps to a fixed set of pipeline engines.
-# --------------------------------------------------------------------------
-
-MODE_DEFINITIONS: list[dict] = [
-    {
-        "key": "whisper_diarization",
-        "name": "Speech + speakers",
-        "description": "Best accuracy with speaker labels",
-        "flow": "VAD → Canary → Pyannote",
-        "badge": "Needs HF token",
-        "badge_color": "#f59e0b",
-        "tag": "Best accuracy",
-    },
-]
-
-DEFAULT_MODE = "whisper_diarization"
-
-# --------------------------------------------------------------------------
-# Speaker color palette — 6 distinct colors that read well on the #0d1117
-# dark background. Speaker N (1-indexed) → SPEAKER_COLORS[(N-1) % len(...)].
-# Non-conforming labels fall back to enumeration index. Used for the Speaker
-# column in the Segments table, the color swatch in the Speakers tab, and
-# the speaker prefix in the Transcript tab.
-# --------------------------------------------------------------------------
-SPEAKER_COLORS: list[str] = [
-    "#10b981",  # emerald (primary)
-    "#f59e0b",  # amber
-    "#ec4899",  # pink
-    "#06b6d4",  # cyan
-    "#a78bfa",  # violet
-    "#84cc16",  # lime
-]
-
-# --------------------------------------------------------------------------
-# Languages of the speech model — code → display name
-# --------------------------------------------------------------------------
-
-LANGUAGE_NAMES: dict[str, str] = {
-    "auto": "Auto-detect",
-    "hu": "Magyar",
-    "en": "English",
-    "de": "German",
-    "bg": "Bulgarian",
-    "hr": "Croatian",
-    "cs": "Czech",
-    "da": "Danish",
-    "nl": "Dutch",
-    "et": "Estonian",
-    "fi": "Finnish",
-    "fr": "French",
-    "el": "Greek",
-    "it": "Italian",
-    "lv": "Latvian",
-    "lt": "Lithuanian",
-    "mt": "Maltese",
-    "pl": "Polish",
-    "pt": "Portuguese",
-    "ro": "Romanian",
-    "ru": "Russian",
-    "sk": "Slovak",
-    "sl": "Slovenian",
-    "es": "Spanish",
-    "sv": "Swedish",
-    "uk": "Ukrainian",
+# Pipeline stage -> (where it starts in the file's progress bar, its share, text).
+# The shares were measured on a 100-minute recording.
+STAGES = {
+    "Loading Audio": (0, 0, "Reading the recording"),
+    "Voice Activity Detection": (0, 24, "Looking for speech"),
+    "Speech Recognition": (24, 36, "Writing down the speech"),
+    "Speaker Diarization": (60, 39, "Working out who is speaking"),
+    "Building Transcript": (99, 0, "Finishing"),
+    "Cancelled": (0, 0, "Cancelling"),
 }
 
-LANGUAGE_CODES: list[str] = list(LANGUAGE_NAMES.keys())
 
+def fill_languages(combo: QComboBox, selected: str) -> None:
+    for code, name in LANGUAGE_NAMES.items():
+        combo.addItem(name, code)
+    combo.setCurrentIndex(max(0, combo.findData(selected)))
 
-# --------------------------------------------------------------------------
-# Transcription page
-# --------------------------------------------------------------------------
 
 class TranscriptionPage(BasePage):
-    """The main transcription studio with a 3-mode selector."""
+    ICON_QUEUED = "•"
+    ICON_WORKING = "▶"
+    ICON_DONE = "✓"
+    ICON_ERROR = "✗"
 
-    # Queue row status icons
-    ICON_QUEUED = "⏳"
-    ICON_WORKING = "🔄"
-    ICON_DONE = "✅"
-    ICON_ERROR = "❌"
-
-    def __init__(self, ctx, title: str = "Transcription", subtitle: str = ""):
-        super().__init__(
-            ctx,
-            title,
-            subtitle or "Drag, drop, transcribe — batch speech-to-text",
-        )
-
-        # ----- State ----------------------------------------------------
-        # Only one worker at a time — the PipelineWorker handles every mode.
-        self._pipeline_worker: Optional[PipelineWorker] = None
-        # Only show the diarization fallback warning once per session.
-        self._engine_warning_shown: bool = False
-        # Elapsed-time tracking.
-        self._elapsed_timer: Optional[QTimer] = None
-        self._elapsed_start: float = 0.0
-        self._elapsed_seconds: float = 0.0
-        # Total/done counters (for progress display).
-        self._total_files: int = 0
-        self._done_files: int = 0
-        # Track which file is currently being processed (for row updates).
-        self._current_pipeline_file: Optional[str] = None
-        # Per-item statistics — kept for the Statistics tab.
-        self._stats_per_item: dict[str, dict] = {}
-        # Store ALL results: item_id → (filename, text, segments, stats)
-        # so the user can switch between results for different files.
-        self._results_store: dict[str, tuple] = {}
-        # Track the item currently displayed in the results panel.
-        self._current_result_item: Optional[str] = None
-        # Map item_id → (filename, path). Used by the worker + history entries.
-        self._items: dict[str, tuple[str, str]] = {}
-        self._run_ids: list[str] = []        # rows of the current run, in order
-        self._finished_ids: set[str] = set()  # rows already transcribed
-        # There is one mode; an unknown saved one becomes DEFAULT_MODE.
-        self._selected_mode: str = DEFAULT_MODE
-        # Speaker rename map: original label (e.g. "Speaker 1") → user name
-        # (e.g. "Tomi"). Reset whenever the user switches to a different
-        # result file. Applied to the Segments table, Transcript tab, and
-        # all exports.
-        self._speaker_names: dict[str, str] = {}
-
-        # ----- Layout ---------------------------------------------------
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setStyleSheet("QScrollArea { background-color: transparent; }")
-        container = QWidget()
-        self._container_layout = QVBoxLayout(container)
-        self._container_layout.setContentsMargins(0, 0, 8, 0)
-        self._container_layout.setSpacing(12)
-
-        self._build_mode_and_files()
-        self._build_action_bar()
-        self._build_results_card()
-
-        self._container_layout.addStretch()
-        scroll.setWidget(container)
-        self.content_layout.addWidget(scroll)
-
-        # ----- Initial population ---------------------------------------
-        self._populate_language_combo()
-        self._restore_mode_from_settings()
-        self._translate_check.setChecked(
-            self.ctx.settings.get("default_task", "transcribe") == "translate")
+    def __init__(self, ctx):
+        super().__init__(ctx, "Files", "Turn recordings and videos into text.")
+        self._items: dict[str, tuple[str, str]] = {}   # row id -> (name, path)
+        self._finished_ids: set[str] = set()
+        self._run_ids: list[str] = []
+        self._results: list[HistoryEntry] = []
+        self._pipeline_worker: PipelineWorker | None = None
+        self._current_file = ""
+        self._speaker_warning_shown = False
+        self._total_files = self._done_files = 0
+        self._started = 0.0
+        self._downloading = False
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self.setAcceptDrops(True)
+        self._build_files()
+        self._build_options()
+        self._build_progress()
+        self._build_results()
         self._update_action_state()
 
-    # ============================================================ MODE + FILES
-    def _build_mode_and_files(self) -> None:
-        """Mode and options on the left, files on the right."""
-        outer = QHBoxLayout()
-        outer.setSpacing(10)
-        outer.setContentsMargins(0, 0, 0, 0)
-
-        # ── LEFT: Mode selector (vertical cards) ──
-        mode_group = QGroupBox("Transcription Mode")
-        mode_group.setStyleSheet(self._group_style())
-        mode_layout = QVBoxLayout(mode_group)
-        mode_layout.setContentsMargins(12, 16, 12, 12)
-        mode_layout.setSpacing(6)
-
-        self._mode_button_group = QButtonGroup(self)
-        self._mode_button_group.setExclusive(True)
-        self._mode_buttons: dict[str, QPushButton] = {}
-
-        for mode_def in MODE_DEFINITIONS:
-            card = self._build_mode_card(mode_def)
-            self._mode_button_group.addButton(card)
-            self._mode_buttons[mode_def["key"]] = card
-            card.clicked.connect(self._on_mode_card_clicked)
-            mode_layout.addWidget(card)
-
-        self._build_options_card()
-        left = QVBoxLayout()
-        left.setSpacing(12)
-        left.addWidget(mode_group)
-        left.addWidget(self._options_group)
-        left.addStretch()
-        outer.addLayout(left, 1)
-
-        # ── RIGHT: Drop zone + browse buttons + file list + Remove/Clear ──
-        # V2.4 (Issue 2 — Fix-CW-Speakers-UI-Quality): the file list + Remove/
-        # Clear buttons were moved here from the now-deleted _build_file_queue()
-        # method. One panel ("Add Files") instead of two → saves vertical space
-        # and groups everything file-related together (drop zone, browse, list,
-        # queue management). The drop zone + browse buttons get their natural
-        # height; the file list gets stretch=1 so it fills the remaining space.
-        files_group = QGroupBox("Add Files")
-        files_group.setStyleSheet(self._group_style())
-        files_layout = QVBoxLayout(files_group)
-        files_layout.setContentsMargins(12, 16, 12, 12)
-        files_layout.setSpacing(8)
-
+    # ---- layout --------------------------------------------------------
+    def _build_files(self) -> None:
         self._drop_zone = _DropZone()
-        self._drop_zone.setMinimumHeight(80)
-        self._drop_zone.files_dropped.connect(self._add_files)
-        files_layout.addWidget(self._drop_zone)
+        self._drop_zone.choose.clicked.connect(self._browse_files)
+        self.content_layout.addWidget(self._drop_zone)
 
-        b_browse = QPushButton("Browse Files")
-        b_browse.setObjectName("folder_btn")
-        b_browse.setCursor(Qt.PointingHandCursor)
-        b_browse.clicked.connect(self._browse_files)
-        files_layout.addWidget(b_browse)
-
-        b_folder = QPushButton("Browse Folder")
-        b_folder.setObjectName("folder_btn")
-        b_folder.setCursor(Qt.PointingHandCursor)
-        b_folder.clicked.connect(self._browse_folder)
-        files_layout.addWidget(b_folder)
-
-        # File queue list (moved from _build_file_queue). Stretch=1 so it
-        # fills the vertical space between the browse buttons and the
-        # Remove/Clear row.
+        self._queue = QFrame()
+        row = QHBoxLayout(self._queue)
+        row.setContentsMargins(0, 0, 0, 0)
         self._file_list = QListWidget()
-        self._file_list.setMinimumHeight(120)
         self._file_list.setSelectionMode(QListWidget.ExtendedSelection)
-        self._file_list.setStyleSheet(
-            """
-            QListWidget {
-                background-color: #0d1117; border: 1px solid #21262d;
-                border-radius: 6px; color: #e6edf3;
-            }
-            QListWidget::item { padding: 6px 8px; }
-            QListWidget::item:selected {
-                background-color: #1c232c; border-left: 2px solid #10b981;
-            }
-            """
-        )
-        files_layout.addWidget(self._file_list, 1)
+        self._file_list.setFixedHeight(104)
+        self._file_list.itemSelectionChanged.connect(self._update_action_state)
+        row.addWidget(self._file_list, 1)
+        side = QVBoxLayout()
+        self._remove_btn = QPushButton("Remove")
+        self._remove_btn.clicked.connect(self._remove_selected)
+        self._clear_btn = QPushButton("Remove all")
+        self._clear_btn.clicked.connect(self._clear_queue)
+        side.addWidget(self._remove_btn)
+        side.addWidget(self._clear_btn)
+        side.addStretch()
+        row.addLayout(side)
+        self.content_layout.addWidget(self._queue)
 
-        # Remove / Clear buttons row — same handlers as before
-        # (_remove_selected / _clear_queue). Placed inside the "Add Files"
-        # group so the queue management lives next to the queue itself.
-        btns = QHBoxLayout()
-        btns.setSpacing(6)
-        b_remove = QPushButton("Remove")
-        b_remove.clicked.connect(self._remove_selected)
-        b_clear = QPushButton("Clear all")
-        b_clear.clicked.connect(self._clear_queue)
-        for b in (b_remove, b_clear):
-            b.setCursor(Qt.PointingHandCursor)
-            b.setStyleSheet(self._button_style())
-            btns.addWidget(b)
-        btns.addStretch()
-        files_layout.addLayout(btns)
+    def _build_options(self) -> None:
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        row.addWidget(QLabel("Language"))
+        self._lang_combo = QComboBox()
+        fill_languages(self._lang_combo, self.ctx.settings.get("default_language"))
+        self._lang_combo.setToolTip("Choose it if the language is recognised wrongly.")
+        self._lang_combo.currentIndexChanged.connect(
+            lambda _: self.ctx.settings.set("default_language", self._lang_combo.currentData()))
+        row.addWidget(self._lang_combo)
 
-        outer.addWidget(files_group, 1)
-        self._container_layout.addLayout(outer)
+        row.addSpacing(12)
+        row.addWidget(QLabel("Speakers"))
+        self._speakers_combo = QComboBox()
+        self._speakers_combo.addItem("Automatic", None)
+        for n in range(1, 11):
+            self._speakers_combo.addItem(str(n), n)
+        self._speakers_combo.setToolTip(
+            "If you know how many people speak, choose it: they are told apart more reliably.")
+        row.addWidget(self._speakers_combo)
 
-    def _build_mode_card(self, mode_def: dict) -> QPushButton:
-        """Build a clean, compact mode card — name + badge only."""
-        card = QPushButton()
-        card.setObjectName("modeCard")
-        card.setCheckable(True)
-        card.setCursor(Qt.PointingHandCursor)
-        card.setMinimumHeight(60)
-        card.setText("")
+        row.addSpacing(12)
+        self._translate_check = QCheckBox("Translate to English")
+        self._translate_check.setChecked(self.ctx.settings.get("default_task") == "translate")
+        row.addWidget(self._translate_check)
+        row.addStretch()
 
-        inner = QHBoxLayout(card)
-        inner.setContentsMargins(12, 8, 12, 8)
-        inner.setSpacing(8)
+        self._start_btn = QPushButton("Start")
+        self._start_btn.setObjectName("start_btn")
+        self._start_btn.setCursor(Qt.PointingHandCursor)
+        self._start_btn.clicked.connect(self._on_start_clicked)
+        row.addWidget(self._start_btn)
+        self._cancel_btn = QPushButton("Cancel")
+        self._cancel_btn.setMinimumHeight(36)
+        self._cancel_btn.clicked.connect(self._on_cancel_clicked)
+        row.addWidget(self._cancel_btn)
+        self.content_layout.addLayout(row)
 
-        # Left: name + description (vertical)
-        text_col = QVBoxLayout()
-        text_col.setSpacing(0)
-        text_col.setContentsMargins(0, 0, 0, 0)
+        self._hint = QLabel()
+        self._hint.setObjectName("caption")
+        self._hint.setWordWrap(True)
+        self._hint.linkActivated.connect(self.ctx.navigate)
+        self.content_layout.addWidget(self._hint)
 
-        name_label = QLabel(mode_def["name"])
-        name_label.setStyleSheet(
-            "color: #e6edf3; font-size: 13px; font-weight: 700; background: transparent;"
-        )
-        text_col.addWidget(name_label)
+    def _build_progress(self) -> None:
+        self._progress = QFrame()
+        column = QVBoxLayout(self._progress)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        row = QHBoxLayout()
+        self._action_label = QLabel()
+        row.addWidget(self._action_label, 1)
+        self._elapsed_label = QLabel()
+        self._elapsed_label.setObjectName("caption")
+        row.addWidget(self._elapsed_label)
+        column.addLayout(row)
+        self._action_progress = QProgressBar()
+        self._action_progress.setTextVisible(False)
+        column.addWidget(self._action_progress)
+        self._progress.hide()
+        self.content_layout.addWidget(self._progress)
 
-        desc_label = QLabel(mode_def["description"])
-        desc_label.setStyleSheet(
-            "color: #8b949e; font-size: 10px; background: transparent;"
-        )
-        text_col.addWidget(desc_label)
+    def _build_results(self) -> None:
+        self._result_selector = QComboBox()
+        self._result_selector.currentIndexChanged.connect(self._on_result_selected)
+        self._result_selector.hide()
+        self.content_layout.addWidget(self._result_selector)
+        self._panel = TranscriptPanel(self.ctx, "The text appears here.")
+        self.content_layout.addWidget(self._panel, 1)
 
-        inner.addLayout(text_col, 1)
-
-        # Right: badge
-        badge = QLabel(mode_def["badge"])
-        badge.setStyleSheet(
-            f"background-color: {mode_def['badge_color']}22;"
-            f"color: {mode_def['badge_color']};"
-            f"border: 1px solid {mode_def['badge_color']}55;"
-            " border-radius: 4px; padding: 3px 8px;"
-            " font-size: 9px; font-weight: 600;"
-        )
-        inner.addWidget(badge, 0)
-
-        card._mode_key = mode_def["key"]  # type: ignore[attr-defined]
-        return card
-
-    def _apply_mode_card_style(self, mode_key: str) -> None:
-        """Apply the selected/unselected stylesheet to each mode card."""
-        for key, btn in self._mode_buttons.items():
-            if key == mode_key:
-                btn.setStyleSheet(
-                    """
-                    QPushButton#modeCard {
-                        background-color: #0f1f1a;
-                        border: 2px solid #10b981;
-                        border-radius: 8px;
-                        padding: 8px 12px;
-                        text-align: left;
-                    }
-                    QPushButton#modeCard:hover {
-                        border-color: #34d399;
-                        background-color: #112822;
-                    }
-                    """
-                )
-                btn.setChecked(True)
-            else:
-                btn.setStyleSheet(
-                    """
-                    QPushButton#modeCard {
-                        background-color: #0d1117;
-                        border: 1px solid #30363d;
-                        border-radius: 8px;
-                        padding: 8px 12px;
-                        text-align: left;
-                    }
-                    QPushButton#modeCard:hover {
-                        border-color: #10b981;
-                        background-color: #11161d;
-                    }
-                    """
-                )
-                btn.setChecked(False)
-
-    @Slot(bool)
-    def _on_mode_card_clicked(self, checked: bool) -> None:
-        """A mode card was clicked — find which one and update selection."""
-        sender = self.sender()
-        if sender is None:
-            return
-        mode_key = getattr(sender, "_mode_key", None)
-        if not mode_key:
-            return
-        self._select_mode(mode_key)
-
-    def _select_mode(self, mode_key: str) -> None:
-        """Set the active mode and update everything that depends on it."""
-        if mode_key not in self._mode_buttons:
-            return
-        self._selected_mode = mode_key
-        self._apply_mode_card_style(mode_key)
-        # Persist to settings.
-        try:
-            self.ctx.settings.set("transcription_mode", mode_key)
-        except Exception:
-            pass
-        # Log the mode change.
-        mode_name = next(
-            (m["name"] for m in MODE_DEFINITIONS if m["key"] == mode_key),
-            mode_key,
-        )
-        self.log(f"Mode selected: {mode_name}")
-        self._update_action_state()
-
-    def _restore_mode_from_settings(self) -> None:
-        """Restore the saved mode from settings, falling back to default."""
-        try:
-            saved = self.ctx.settings.get("transcription_mode", DEFAULT_MODE)
-        except Exception:
-            saved = DEFAULT_MODE
-        if saved not in self._mode_buttons:
-            saved = DEFAULT_MODE
-        # _select_mode also persists, but that's fine — it's a no-op write.
-        self._select_mode(saved)
-
-    # ============================================================ DROPZONE
-    # M1: _build_drop_zone() was merged into _build_mode_and_files() above.
-    # The browse handlers (_browse_files, _browse_folder) and _add_files
-    # are still here — they're called from the "Browse Files" / "Browse
-    # Folder" buttons inside the new combined section.
-
+    # ---- queue ---------------------------------------------------------
     @Slot()
     def _browse_files(self) -> None:
-        exts = " ".join(f"*{e}" for e in sorted(ALL_SUPPORTED_FORMATS))
+        patterns = " ".join(f"*{e}" for e in sorted(ALL_SUPPORTED_FORMATS))
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "Select audio / video files", "", f"Media ({exts})"
-        )
-        if paths:
-            self._add_files(paths)
-
-    @Slot()
-    def _browse_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Select folder")
-        if not folder:
-            return
-        collected: list[str] = []
-        for root, _dirs, files in os.walk(folder):
-            for f in files:
-                p = os.path.join(root, f)
-                if is_supported_file(p):
-                    collected.append(p)
-        if collected:
-            self._add_files(collected)
-        else:
-            self.log("No supported media files found in that folder.")
+            self, "Choose recordings", "", f"Audio and video ({patterns});;All files (*)")
+        self._add_files(paths)
 
     @Slot(list)
     def _add_files(self, paths: list[str]) -> None:
-        added = 0
+        files, skipped = [], 0
         for p in paths:
-            if not p:
-                continue
-            if not is_supported_file(p):
-                self.log(f"Skipping unsupported file: {p}")
-                continue
-            if not os.path.exists(p):
-                self.log(f"File does not exist: {p}")
-                continue
+            if os.path.isdir(p):
+                files += [os.path.join(p, n) for n in sorted(os.listdir(p))
+                          if is_supported_file(n) and os.path.isfile(os.path.join(p, n))]
+            elif is_supported_file(p) and os.path.exists(p):
+                files.append(p)
+            else:
+                skipped += 1
+        for p in files:
             item_id = str(uuid.uuid4())
-            filename = os.path.basename(p)
-            self._items[item_id] = (filename, p)
-            row = QListWidgetItem(f"{self.ICON_QUEUED}  {filename}")
+            self._items[item_id] = (os.path.basename(p), p)
+            row = QListWidgetItem()
             row.setData(Qt.UserRole, item_id)
             row.setToolTip(p)
             self._file_list.addItem(row)
-            added += 1
-        if added:
-            self.log(f"Added {added} file(s) to the queue.")
+            self._set_row_status(item_id, self.ICON_QUEUED)
+        if skipped:
+            self.log(f"{skipped} file(s) skipped: not a sound or video file that can be read.")
+        elif paths and not files:
+            self.log("There is no sound or video file in that folder.")
         self._update_action_state()
-
-    # ============================================================ QUEUE
-    # V2.4 (Issue 2 — Fix-CW-Speakers-UI-Quality): _build_file_queue() was
-    # REMOVED — the file list + Remove/Clear buttons are now built inside
-    # _build_mode_and_files() (in the "Add Files" group on the right side).
-    # This merges the two separate panels into one and saves vertical space.
-    # The handlers (_remove_selected, _clear_queue, _set_row_status,
-    # _set_row_status_by_filename) are unchanged — they reference
-    # self._file_list which is now created earlier in the build sequence.
 
     @Slot()
     def _remove_selected(self) -> None:
         for item in self._file_list.selectedItems():
-            item_id = item.data(Qt.UserRole)
-            self._items.pop(item_id, None)
-            self._stats_per_item.pop(item_id, None)
+            self._items.pop(item.data(Qt.UserRole), None)
             self._file_list.takeItem(self._file_list.row(item))
         self._update_action_state()
 
@@ -506,25 +205,18 @@ class TranscriptionPage(BasePage):
     def _clear_queue(self) -> None:
         self._file_list.clear()
         self._items.clear()
-        self._stats_per_item.clear()
         self._update_action_state()
 
     def _set_row_status(self, item_id: str, icon: str, suffix: str = "") -> None:
         for i in range(self._file_list.count()):
-            it = self._file_list.item(i)
-            if it.data(Qt.UserRole) == item_id:
-                name = self._items.get(item_id, ("", ""))[0]
-                it.setText(f"{icon}  {name}{(' — ' + suffix) if suffix else ''}")
-                return
+            item = self._file_list.item(i)
+            if item.data(Qt.UserRole) == item_id:
+                name = self._items.get(item_id, ("",))[0]
+                item.setText(f"{icon}  {name}" + (f"  ({suffix})" if suffix else ""))
 
-    def _set_row_status_by_filename(
-        self, filename: str, icon: str, suffix: str = ""
-    ) -> None:
-        """Set the row of the file being processed (pipeline callbacks).
-
-        Files are processed in order, so of two files with the same name the
-        first one that is not finished in this run is meant.
-        """
+    def _set_status_by_name(self, filename: str, icon: str, suffix: str = "") -> None:
+        """Files are processed in order, so of two files with the same name
+        the first one that is not finished in this run is meant."""
         for item_id in self._run_ids:
             if self._items.get(item_id, ("",))[0] == filename:
                 self._set_row_status(item_id, icon, suffix)
@@ -534,1299 +226,195 @@ class TranscriptionPage(BasePage):
                     self._run_ids.remove(item_id)
                 return
 
-    # ============================================================ OPTIONS
-    def _build_options_card(self) -> None:
-        group = QGroupBox("Common Options")
-        group.setStyleSheet(self._group_style())
-        layout = QGridLayout(group)
-        layout.setContentsMargins(14, 16, 14, 14)
-        layout.setSpacing(8)
-
-        layout.addWidget(QLabel("Language:"), 1, 0)
-        self._lang_combo = QComboBox()
-        self._lang_combo.setMinimumWidth(200)
-        layout.addWidget(self._lang_combo, 1, 1)
-        self._translate_check = QCheckBox("Translate to English")
-        self._translate_check.setToolTip(
-            "Off: the text is in the language of the recording.\n"
-            "On: the text is an English translation.")
-        layout.addWidget(self._translate_check, 2, 1)
-
-        # Speaker count bounds (for Pyannote diarization)
-        # Helps when auto-detect misses speakers (e.g. 3 detected as 2)
-        speaker_row = QHBoxLayout()
-        speaker_row.setSpacing(8)
-        speaker_row.addWidget(QLabel("Speakers:"))
-        self._min_speakers_spin = QSpinBox()
-        self._min_speakers_spin.setRange(0, 20)
-        self._min_speakers_spin.setValue(0)
-        self._min_speakers_spin.setToolTip(
-            "Minimum number of speakers (0 = auto-detect). "
-            "Set to 2+ if Pyannote misses speakers."
-        )
-        self._max_speakers_spin = QSpinBox()
-        self._max_speakers_spin.setRange(0, 20)
-        self._max_speakers_spin.setValue(0)
-        self._max_speakers_spin.setToolTip(
-            "Maximum number of speakers (0 = no limit). "
-            "Set to prevent over-splitting."
-        )
-        speaker_row.addWidget(self._min_speakers_spin)
-        speaker_row.addWidget(QLabel("to"))
-        speaker_row.addWidget(self._max_speakers_spin)
-        speaker_row.addStretch()
-        layout.addLayout(speaker_row, 4, 1)
-
-        layout.setColumnStretch(1, 1)
-        self._options_group = group
-
-    def _populate_language_combo(self) -> None:
-        self._lang_combo.blockSignals(True)
-        self._lang_combo.clear()
-        for code in LANGUAGE_CODES:
-            name = LANGUAGE_NAMES.get(code, code.upper())
-            self._lang_combo.addItem(name, code)
-        # Try to restore saved language.
-        saved = self.ctx.settings.get("default_language", "auto")
-        for i in range(self._lang_combo.count()):
-            if self._lang_combo.itemData(i) == saved:
-                self._lang_combo.setCurrentIndex(i)
-                break
-        self._lang_combo.blockSignals(False)
-
-    # ============================================================ ACTIONS
-    def _build_action_bar(self) -> None:
-        group = QGroupBox("Actions")
-        group.setStyleSheet(self._group_style())
-        layout = QGridLayout(group)
-        layout.setContentsMargins(14, 16, 14, 14)
-        layout.setSpacing(8)
-
-        # Single Start Transcription button (replaces old Start + Pipeline Mode).
-        self._start_btn = QPushButton("Start Transcription")
-        self._start_btn.setMinimumHeight(44)
-        self._start_btn.setCursor(Qt.PointingHandCursor)
-        self._start_btn.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #10b981; color: #0d1117;
-                border: none; border-radius: 6px;
-                padding: 8px 32px; font-weight: 700; font-size: 13px;
-            }
-            QPushButton:hover { background-color: #34d399; }
-            QPushButton:disabled { background-color: #1f2937; color: #4b5563; }
-            """
-        )
-        self._start_btn.clicked.connect(self._on_start_clicked)
-
-        self._cancel_btn = QPushButton("Cancel")
-        self._cancel_btn.setMinimumHeight(44)
-        self._cancel_btn.setCursor(Qt.PointingHandCursor)
-        self._cancel_btn.setEnabled(False)
-        self._cancel_btn.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #ef4444; color: #fff;
-                border: none; border-radius: 6px;
-                padding: 8px 24px; font-weight: 700; font-size: 11px;
-            }
-            QPushButton:hover { background-color: #f87171; }
-            QPushButton:disabled { background-color: #1f2937; color: #4b5563; }
-            """
-        )
-        self._cancel_btn.clicked.connect(self._on_cancel_clicked)
-
-        layout.addWidget(self._start_btn, 0, 0)
-        layout.addWidget(self._cancel_btn, 0, 1)
-
-        # Processing indicator — animated waveform.
-        from ..widgets.waveform_indicator import WaveformIndicator
-        self._processing_indicator = WaveformIndicator(color="#10b981")
-        self._processing_indicator.stop()
-        layout.addWidget(self._processing_indicator, 0, 6)
-
-        self._action_label = QLabel("Idle.")
-        self._action_label.setStyleSheet("color: #8b949e; font-size: 10px;")
-        layout.addWidget(self._action_label, 0, 2, 1, 2)
-
-        self._elapsed_label = QLabel("00:00")
-        self._elapsed_label.setStyleSheet(
-            "color: #e6edf3; font-size: 11px; font-weight: 700;"
-        )
-        layout.addWidget(self._elapsed_label, 0, 4)
-
-        self._action_progress = QProgressBar()
-        self._action_progress.setRange(0, 100)
-        self._action_progress.setValue(0)
-        self._action_progress.setTextVisible(True)
-        self._action_progress.setFixedHeight(18)
-        self._action_progress.setStyleSheet(
-            """
-            QProgressBar {
-                background-color: #21262d; border: none; border-radius: 4px;
-                color: #e6edf3; text-align: center; font-size: 10px;
-            }
-            QProgressBar::chunk {
-                background-color: #10b981; border-radius: 4px;
-            }
-            """
-        )
-        layout.addWidget(self._action_progress, 1, 0, 1, 7)
-        layout.setColumnStretch(2, 1)
-        self._container_layout.addWidget(group)
+    # ---- running -------------------------------------------------------
+    def _busy(self) -> bool:
+        return self._pipeline_worker is not None and self._pipeline_worker.isRunning()
 
     def _update_action_state(self) -> None:
-        """Update the Start/Cancel button enabled state."""
-        has_files = self._file_list.count() > 0
-        busy = (
-            self._pipeline_worker is not None
-            and self._pipeline_worker.isRunning()
-        )
-        self._start_btn.setEnabled(has_files and not busy)
+        busy, count = self._busy(), self._file_list.count()
+        self._queue.setVisible(count > 0)
+        self._remove_btn.setEnabled(not busy and bool(self._file_list.selectedItems()))
+        self._clear_btn.setEnabled(not busy)
+        self._start_btn.setVisible(not busy)
+        self._start_btn.setEnabled(count > 0)
+        self._cancel_btn.setVisible(busy)
         self._cancel_btn.setEnabled(busy)
+        hints = []
+        if not speech_model.is_installed():
+            hints.append(f"The first start also downloads the speech model ({speech_model.SIZE_TEXT}).")
+        if not hub.has_hf_token():
+            hints.append("Speakers cannot be told apart yet. "
+                         '<a style="color:#10b981" href="settings">Set it up in Settings</a>')
+        self._hint.setText("<br>".join(hints))
+        self._hint.setVisible(bool(hints) and not busy)
 
     @Slot()
     def _on_start_clicked(self) -> None:
-        """Start transcription using the PipelineWorker in the selected mode."""
-        if self._pipeline_worker is not None and self._pipeline_worker.isRunning():
+        if self._busy():
             return
-        if self._file_list.count() == 0:
-            self.log("No files to transcribe.")
-            return
-
-        task = "translate" if self._translate_check.isChecked() else "transcribe"
-        self.ctx.settings.set("default_task", task)
-
-        # Collect files from the queue.
         # Finished files are skipped, unless everything is finished: then
         # Start means "do them again" (e.g. with other options).
-        ids = [self._file_list.item(i).data(Qt.UserRole)
-               for i in range(self._file_list.count())]
-        ids = [i for i in ids if i in self._items]
+        ids = [self._file_list.item(i).data(Qt.UserRole) for i in range(self._file_list.count())]
         self._run_ids = [i for i in ids if i not in self._finished_ids] or ids
-        files = [self._items[i][1] for i in self._run_ids]
-
-        if not files:
-            self.log("No valid files found.")
+        if not self._run_ids:
             return
+        task = "translate" if self._translate_check.isChecked() else "transcribe"
+        self.ctx.settings.set("default_task", task)
+        speakers = self._speakers_combo.currentData()
+        files = [self._items[i][1] for i in self._run_ids]
+        self._pipeline_worker = w = PipelineWorker(
+            files, language=self._lang_combo.currentData(),
+            min_speakers=speakers, max_speakers=speakers, advanced_options={"task": task})
+        w.progress.connect(self._on_progress)
+        w.status.connect(self._on_status)
+        w.engine_status.connect(self._on_engine_status)
+        w.file_done.connect(self._on_pipeline_file_done)
+        w.file_error.connect(self._on_pipeline_file_error)
+        w.finished_all.connect(self._on_pipeline_all_done)
+        # finished_all comes from the thread itself, just before it ends.
+        w.finished.connect(self._update_action_state)
 
-        lang_code = self._lang_combo.currentData() or "auto"
-        mode_key = self._selected_mode
-        # Build the pipeline worker — mode drives the engine selection.
-        # Pass speaker bounds if set (helps Pyannote detect more speakers)
-        min_sp = self._min_speakers_spin.value() if self._min_speakers_spin.value() > 0 else None
-        max_sp = self._max_speakers_spin.value() if self._max_speakers_spin.value() > 0 else None
-        self._pipeline_worker = PipelineWorker(
-            files,
-            language=lang_code,
-            mode=mode_key,
-            min_speakers=min_sp,
-            max_speakers=max_sp,
-            advanced_options={"task": task},
-        )
-        self._pipeline_worker.progress.connect(self._on_pipeline_progress)
-        self._pipeline_worker.status.connect(self._on_pipeline_status)
-        self._pipeline_worker.engine_status.connect(self._on_pipeline_engine_status)
-        self._pipeline_worker.file_done.connect(self._on_pipeline_file_done)
-        self._pipeline_worker.file_error.connect(self._on_pipeline_file_error)
-        self._pipeline_worker.finished_all.connect(self._on_pipeline_all_done)
-
-        # Track the current file being processed (for row status updates).
-        self._current_pipeline_file = os.path.basename(files[0]) if files else None
-
-        # Update UI: disable Start, enable Cancel, reset progress.
-        self._total_files = len(files)
-        self._done_files = 0
-        self._start_btn.setEnabled(False)
-        self._cancel_btn.setEnabled(True)
-        self._action_progress.setVisible(True)
-        self._action_progress.setValue(0)
-        self._elapsed_seconds = 0.0
-        self._start_elapsed_timer()
-        self._action_label.setText("Loading engines…")
-        self._action_label.setStyleSheet(
-            "color: #10b981; font-size: 10px; font-weight: 600;"
-        )
-
-        # Mark all files as "queued" in the file list.
+        self._total_files, self._done_files = len(files), 0
+        self._current_file = ""
         for item_id in self._run_ids:
-            self._set_row_status(item_id, self.ICON_QUEUED, "queued")
-
-        mode_name = next(
-            (m["name"] for m in MODE_DEFINITIONS if m["key"] == mode_key),
-            mode_key,
-        )
-        self.log(f"▶ Start transcription — mode: {mode_name} — {len(files)} file(s)")
-        self._pipeline_worker.start()
+            self._set_row_status(item_id, self.ICON_QUEUED)
+        self._downloading = not speech_model.is_installed()
+        self._action_label.setText("Preparing…")
+        self._action_progress.setRange(0, 0)       # moves without a value
+        self._progress.show()
+        self._started = time.time()
+        self._tick()
+        self._timer.start(1000)
+        w.start()
+        self._update_action_state()
 
     @Slot()
     def _on_cancel_clicked(self) -> None:
-        if (
-            self._pipeline_worker is not None
-            and self._pipeline_worker.isRunning()
-        ):
+        if self._pipeline_worker is not None:
             self._pipeline_worker.cancel()
-            self.log("Cancel requested — finishing current file…")
-        self._update_action_state()
+        self._cancel_btn.setEnabled(False)
+        self._action_label.setText("Cancelling…")
+
+    def _tick(self) -> None:
+        self._elapsed_label.setText(clock(time.time() - self._started))
+        if self._downloading and not self._current_file:
+            if speech_model.is_installed():
+                self._downloading = False
+                self._action_label.setText("Preparing…")
+            else:
+                self._action_label.setText(
+                    f"Downloading the speech model, {speech_model.percent()}% "
+                    f"of {speech_model.SIZE_TEXT} (only the first time)")
 
     @Slot(str, float)
-    def _on_pipeline_progress(self, stage: str, percent: float):
-        self._action_progress.setValue(int(percent))
-        self._action_label.setText(stage)
+    def _on_progress(self, stage: str, percent: float) -> None:
+        if stage not in STAGES:
+            return
+        start, share, text = STAGES[stage]
+        self._action_progress.setRange(0, 100)
+        self._action_progress.setValue(round(start + share * percent / 100))
+        if self._cancel_btn.isEnabled():
+            which = f"{self._current_file}: " if self._total_files > 1 else ""
+            self._action_label.setText(f"{which}{text}…")
 
     @Slot(str)
-    def _on_pipeline_status(self, message: str):
-        """Update the action label + log + file row status so the user SEES
-        the pipeline running, not just idle."""
-        self.log(f"  → {message}")
-        # Update the action label so the user sees what's happening.
-        self._action_label.setText(message)
-
-        # Track the current file from "Starting:" / "Loading audio:" markers.
-        try:
-            for fname_marker in ("Starting: ", "Loading audio: "):
-                if message.startswith(fname_marker):
-                    self._current_pipeline_file = message[len(fname_marker):]
-                    break
-        except Exception:
-            pass
-
-        # Update the current file's row status in the file list.
-        try:
-            if self._current_pipeline_file:
-                self._set_row_status_by_filename(
-                    self._current_pipeline_file,
-                    self.ICON_WORKING,
-                    message[:60],
-                )
-        except Exception:
-            pass
+    def _on_status(self, message: str) -> None:
+        if message.startswith("Starting: "):
+            self._current_file = message[len("Starting: "):]
+            self._set_status_by_name(self._current_file, self.ICON_WORKING)
 
     @Slot(dict)
-    def _on_pipeline_engine_status(self, status: dict):
-        """Handle engine status report from the pipeline worker.
-
-        Shows clear warnings when engines fall back to pass-through mode,
-        especially for diarization (Pyannote). If the worker captured the
-        actual error, it is shown in the dialog so the user can see the
-        REAL cause instead of a generic "install pyannote" message.
-        """
-        from PySide6.QtWidgets import QMessageBox
-
-        # Build a status summary.
-        parts = []
-        speaker_error = status.get("speaker_error")
-        speaker_tb = status.get("speaker_traceback")
-
-        for engine_name, impl in status.items():
-            # Skip the error/traceback keys — they're not engine impls.
-            if engine_name in ("speaker_error", "speaker_traceback",
-                               "asr_error", "asr_traceback"):
-                continue
-            if impl == "pass-through":
-                if engine_name == "speaker":
-                    parts.append("Speaker: ⚠️ PASS-THROUGH (no diarization)")
-                elif engine_name == "vad":
-                    parts.append("VAD: ⚠️ Pass-through (no speech segmentation)")
-                elif engine_name == "alignment":
-                    parts.append("Alignment: ⚠️ Pass-through (ASR timestamps only)")
-                else:
-                    parts.append(f"{engine_name}: ⚠️ Pass-through")
-            else:
-                parts.append(f"{engine_name}: ✅ {impl}")
-
-        # Log the status.
-        self.log("Engine status: " + " | ".join(parts))
-
-        # Show a prominent warning dialog if diarization is not active
-        # — but only once per session (not on every pipeline run), and only
-        # when the user actually expected diarization (whisper_diarization
-        # is now the only mode, so the check is always true at runtime — but
-        # kept defensive in case the EnginePool ever normalizes a legacy
-        # mode key into something else).
-        if (
-            status.get("speaker") == "pass-through"
-            and self._selected_mode == "whisper_diarization"
-        ):
-            self.log(
-                "⚠️ WARNING: Diarization is NOT active — all segments will show 'Speaker 1'."
-            )
-            if speaker_tb:
-                self.log(f"[Pyannote traceback]\n{speaker_tb}")
-            if not self._engine_warning_shown:
-                self._engine_warning_shown = True
-                if speaker_error:
-                    msg = (
-                        "⚠️ Pyannote diarization FAILED to load.\n\n"
-                        "Speaker diarization is running in pass-through mode.\n"
-                        "All segments will show 'Speaker 1' — speaker labels are NOT real.\n\n"
-                        "═══════════════════════════════════════════\n"
-                        "ACTUAL ERROR (from Pyannote engine):\n"
-                        "═══════════════════════════════════════════\n"
-                        f"{speaker_error}\n\n"
-                        "═══════════════════════════════════════════\n"
-                        "What to check:\n"
-                        "  1. Go to Settings → Storage → HuggingFace Token\n"
-                        "  2. Click 'Test Token' to verify everything works\n"
-                        "  3. If Test Token says ✓ but this still fails:\n"
-                        "     • The token is valid but the model can't load\n"
-                        "     • Check the console (run.bat window) for full traceback\n"
-                        "     • Common causes: GPU/VRAM issue, network, model download\n\n"
-                        "The transcript will still be produced, but without speaker identification."
-                    )
-                else:
-                    msg = (
-                        "Speaker diarization is running in pass-through mode.\n\n"
-                        "All segments will show 'Speaker 1' — speaker labels are NOT real.\n\n"
-                        "To enable real diarization:\n"
-                        "1. Register at huggingface.co (free)\n"
-                        "2. Create an access token: Settings → HF Token\n"
-                        "3. Click 'Test Token' to verify it works\n"
-                        "4. Accept model conditions at:\n"
-                        "   huggingface.co/pyannote/speaker-diarization-3.1\n\n"
-                        "The transcript will still be produced, but without speaker identification."
-                    )
-                QMessageBox.warning(self, "⚠️ Diarization Not Active", msg)
+    def _on_engine_status(self, status: dict) -> None:
+        """Say it once when the speakers cannot be told apart."""
+        if status.get("speaker") != "pass-through" or self._speaker_warning_shown:
+            return
+        self._speaker_warning_shown = True
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Speakers are not told apart")
+        box.setText("The text will be complete, but everything is marked as one speaker.")
+        box.setInformativeText(
+            "Speaker recognition could not start. Open Settings, and press Check "
+            "under Speaker recognition to see what is missing.")
+        if status.get("speaker_error"):
+            box.setDetailedText(status["speaker_error"] + "\n\n"
+                                + (status.get("speaker_traceback") or ""))
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.open()                                 # the work goes on behind it
 
     @Slot(str, str, list, dict)
-    def _on_pipeline_file_done(
-        self, filename: str, text: str, segments: list, stats: dict
-    ):
-        """Handle a completed file from the pipeline."""
+    def _on_pipeline_file_done(self, filename: str, text: str, segments: list, stats: dict) -> None:
         self._done_files += 1
-
-        # Mark the file row as done in the file list.
-        done_suffix = (
-            f"done ({stats.get('chars', 0)} chars, "
-            f"{stats.get('processing_seconds', 0):.1f}s)"
-        )
-        self._set_row_status_by_filename(filename, self.ICON_DONE, done_suffix)
-
-        # Generate an item_id for this result.
-        item_id = str(uuid.uuid4())
-
-        # Store in results_store so the selector can find it.
-        self._results_store[item_id] = (filename, text, segments, stats)
-        self._stats_per_item[item_id] = stats
-
-        # Add to the results selector dropdown.
-        self._result_selector.blockSignals(True)
-        self._result_selector.addItem(filename, item_id)
-        self._result_selector.setCurrentIndex(self._result_selector.count() - 1)
-        self._result_selector.blockSignals(False)
-
-        # Reset speaker renames — names are per-file (each new pipeline
-        # completion switches to a fresh result). The Speakers tab is
-        # repopulated by _show_result with empty LineEdits.
-        self._speaker_names.clear()
-
-        # Show the result in the UI.
-        self._show_result(item_id, text, segments, stats)
-
-        # Add to history.
+        self._set_status_by_name(filename, self.ICON_DONE)
         entry = HistoryEntry(
-            id=str(uuid.uuid4()),
-            timestamp=time.time(),
-            filename=filename,
-            file_path=stats.get("file_path", ""),
-            model_id=stats.get("engine", "pipeline"),
+            id=str(uuid.uuid4()), timestamp=time.time(), filename=filename,
+            file_path=stats.get("file_path", ""), model_id=stats.get("engine", "pipeline"),
             model_name=stats.get("model_name", "Pipeline"),
-            language=stats.get("language", "auto"),
-            task=stats.get("task", "transcribe"),
-            text=text,
-            segments=segments,
+            language=stats.get("language", "auto"), task=stats.get("task", "transcribe"),
+            text=text, segments=segments,
             duration_seconds=float(stats.get("duration_seconds", 0.0)),
             processing_seconds=float(stats.get("processing_seconds", 0.0)),
-            chars=int(stats.get("chars", 0)),
-            engine=stats.get("engine", "pipeline"),
-        )
+            chars=len(text), engine=stats.get("engine", "pipeline"))
         self.ctx.history_store.add(entry)
-        self.ctx.set_last_transcript(text, segments, filename)
-
-        # Log stage timings.
-        timings = stats.get("stage_timings", {})
-        if timings:
-            timing_str = ", ".join(f"{k}: {v}s" for k, v in timings.items())
-            self.log(f"  Timings: {timing_str}")
-
-        self.log(
-            f"✅ {filename}: {stats.get('chars', 0)} chars in "
-            f"{stats.get('processing_seconds', 0):.1f}s"
-        )
+        self._results.append(entry)
+        self._result_selector.addItem(filename)
+        self._result_selector.setVisible(len(self._results) > 1)
+        self._result_selector.setCurrentIndex(len(self._results) - 1)
+        self._panel.show_entry(entry)
 
     @Slot(str, str)
-    def _on_pipeline_file_error(self, filename: str, error: str):
-        # Mark the file row as error in the file list.
-        self._set_row_status_by_filename(
-            filename, self.ICON_ERROR,
-            error if error == "cancelled" else f"error: {error[:50]}"
-        )
-        self.log(f"❌ {filename}: {error}")
-        self._action_label.setText(f"❌ {filename}: error")
-        self._action_label.setStyleSheet(
-            "color: #ef4444; font-size: 10px; font-weight: 600;"
-        )
+    def _on_pipeline_file_error(self, filename: str, error: str) -> None:
+        if error == "cancelled":
+            self._set_status_by_name(filename, self.ICON_ERROR, "cancelled")
+            return
+        self._set_status_by_name(filename, self.ICON_ERROR, "failed")
+        where = f"“{filename}” could not be processed." if filename != "pipeline" else \
+            "The speech recognition could not start."
+        box = QMessageBox(QMessageBox.Warning, "Something went wrong", where, QMessageBox.Ok, self)
+        box.setInformativeText(error)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.open()
 
     @Slot()
-    def _on_pipeline_all_done(self):
-        self._stop_elapsed_timer()
-        self._start_btn.setEnabled(self._file_list.count() > 0)
-        self._cancel_btn.setEnabled(False)
-        self._action_label.setText(
-            f"Completed — {self._done_files}/{self._total_files} file(s) processed."
-        )
-        complete = self._done_files == self._total_files
-        color = "#10b981" if complete else "#f59e0b"
-        self._action_label.setStyleSheet(
-            f"color: {color}; font-size: 10px; font-weight: 600;"
-        )
-        self._action_progress.setValue(100 if complete else 0)
-        self.log("▶ Transcription finished.")
+    def _on_pipeline_all_done(self) -> None:
+        self._timer.stop()
+        self._progress.hide()
+        took = clock(time.time() - self._started)
+        done, total = self._done_files, self._total_files
+        self.log(f"Done in {took}." if done == total else f"{done} of {total} files are done.")
+        self._update_action_state()
 
     @Slot(int)
     def _on_result_selected(self, index: int) -> None:
-        """When the user picks a file from the results dropdown, show its result."""
-        if index < 0:
-            return
-        item_id = self._result_selector.itemData(index)
-        if not item_id or item_id not in self._results_store:
-            return
-        # Reset speaker renames — names are per-file. The Speakers tab is
-        # repopulated by _show_result with empty LineEdits for the new file.
-        self._speaker_names.clear()
-        filename, text, segments, stats = self._results_store[item_id]
-        self._show_result(item_id, text, segments, stats)
+        if 0 <= index < len(self._results):
+            self._panel.show_entry(self._results[index])
 
-    # ============================================================ RESULTS
-    def _build_results_card(self) -> None:
-        group = QGroupBox("Results")
-        group.setStyleSheet(self._group_style())
-        layout = QVBoxLayout(group)
-        layout.setContentsMargins(14, 16, 14, 14)
-        layout.setSpacing(8)
-
-        # --- File selector: switch between results for different files ---
-        selector_row = QHBoxLayout()
-        selector_label = QLabel("View result for:")
-        selector_row.addWidget(selector_label)
-        self._result_selector = QComboBox()
-        self._result_selector.setToolTip(
-            "Select a file to view its transcription result.\n"
-            "The latest result is shown by default."
-        )
-        self._result_selector.currentIndexChanged.connect(self._on_result_selected)
-        selector_row.addWidget(self._result_selector, 1)
-        layout.addLayout(selector_row)
-
-        self._tabs = QTabWidget()
-        # Transcript tab
-        self._transcript_edit = QTextEdit()
-        self._transcript_edit.setReadOnly(True)
-        self._transcript_edit.setStyleSheet(
-            "QTextEdit { background-color: #0d1117; color: #e6edf3;"
-            " border: 1px solid #21262d; border-radius: 6px; padding: 8px; }"
-        )
-        self._tabs.addTab(self._transcript_edit, "Transcript")
-
-        # Segments tab
-        self._segments_table = QTableWidget(0, 4)
-        self._segments_table.setHorizontalHeaderLabels(
-            ["Start", "End", "Speaker", "Text"]
-        )
-        self._segments_table.horizontalHeader().setStretchLastSection(True)
-        self._segments_table.verticalHeader().setVisible(False)
-        self._segments_table.setStyleSheet(
-            "QTableWidget { background-color: #0d1117; color: #e6edf3;"
-            " gridline-color: #21262d; border: 1px solid #21262d;"
-            " border-radius: 6px; }"
-            "QHeaderView::section { background-color: #161b22; color: #8b949e;"
-            " padding: 6px; border: none; }"
-        )
-        self._tabs.addTab(self._segments_table, "Segments")
-
-        # Speakers tab — rename + color-code each detected speaker.
-        self._speakers_tab = self._build_speakers_tab()
-        self._tabs.addTab(self._speakers_tab, "Speakers")
-
-        # Statistics tab
-        self._stats_widget = QWidget()
-        stats_layout = QGridLayout(self._stats_widget)
-        stats_layout.setContentsMargins(8, 8, 8, 8)
-        stats_layout.setSpacing(6)
-        self._stats_labels: dict[str, QLabel] = {}
-        for row, key in enumerate([
-            ("filename", "File"),
-            ("model_name", "Model"),
-            ("engine", "Engine"),
-            ("mode", "Mode"),
-            ("language", "Language"),
-            ("task", "Task"),
-            ("words", "Words"),
-            ("chars", "Characters"),
-            ("segments", "Segments"),
-            ("duration_seconds", "Audio duration (s)"),
-            ("processing_seconds", "Processing time (s)"),
-            ("rtf", "Real-time factor"),
-        ]):
-            k, label = key
-            stats_layout.addWidget(QLabel(label + ":"), row, 0)
-            val = QLabel("—")
-            val.setStyleSheet("color: #e6edf3; font-weight: 600;")
-            stats_layout.addWidget(val, row, 1)
-            self._stats_labels[k] = val
-        stats_layout.setColumnStretch(1, 1)
-        stats_layout.setRowStretch(len(self._stats_labels) + 1, 1)
-        self._tabs.addTab(self._stats_widget, "Statistics")
-
-        layout.addWidget(self._tabs, 1)
-
-        # Export buttons
-        export_row = QHBoxLayout()
-        export_row.setSpacing(4)
-        b_txt = QPushButton("TXT")
-        b_txt.clicked.connect(lambda: self._export_current("txt"))
-        b_srt = QPushButton("SRT")
-        b_srt.clicked.connect(lambda: self._export_current("srt"))
-        b_vtt = QPushButton("VTT")
-        b_vtt.clicked.connect(lambda: self._export_current("vtt"))
-        b_json = QPushButton("JSON")
-        b_json.clicked.connect(lambda: self._export_current("json"))
-        b_csv = QPushButton("CSV")
-        b_csv.clicked.connect(lambda: self._export_current("csv"))
-        b_md = QPushButton("MD")
-        b_md.clicked.connect(lambda: self._export_current("md"))
-        b_docx = QPushButton("DOCX")
-        b_docx.clicked.connect(lambda: self._export_current("docx"))
-        b_copy = QPushButton("Copy")
-        b_copy.clicked.connect(self._copy_transcript)
-        for b in (b_txt, b_srt, b_vtt, b_json, b_csv, b_md, b_docx, b_copy):
-            b.setCursor(Qt.PointingHandCursor)
-            b.setObjectName("export_btn")
-            export_row.addWidget(b)
-        export_row.addStretch()
-        layout.addLayout(export_row)
-
-        self._container_layout.addWidget(group)
-
-    def _show_result(self, item_id: str, text: str, segments: list, stats: dict) -> None:
-        self._current_result_item = item_id
-
-        # If segments is empty but text contains a legacy [S01]-style
-        # structured format (produced by the now-removed MOSS engine), try
-        # to parse segments from the text. Kept for backwards-compat so old
-        # saved transcripts still render correctly.
-        if not segments and text:
-            parsed_segs = _parse_segments_from_text(text)
-            if parsed_segs:
-                segments = parsed_segs
-
-        # Extract unique speakers (preserving first-seen order) — used for
-        # color-coding the Segments table Speaker column and populating the
-        # Speakers tab. None / "—" speakers are excluded.
-        unique_speakers: list[str] = []
-        seen: set[str] = set()
-        for seg in segments:
-            sp = seg.get("speaker")
-            if sp and sp != "—" and sp not in seen:
-                unique_speakers.append(sp)
-                seen.add(sp)
-        speaker_to_index = {sp: idx for idx, sp in enumerate(unique_speakers)}
-
-        # Transcript — prefix each speaker turn with their (renamed) name,
-        # color-coded via inline HTML spans so each speaker's turns share the
-        # same color as their Segments-table cell. Falls back to plain text
-        # when there are no segments.
-        if segments:
-            parts: list[str] = []
-            for seg in segments:
-                seg_text = (seg.get("text") or "").strip()
-                if not seg_text:
-                    continue
-                seg_text_escaped = (
-                    seg_text.replace("&", "&amp;")
-                    .replace("<", "&lt;")
-                    .replace(">", "&gt;")
-                )
-                sp = seg.get("speaker")
-                if sp:
-                    disp = self._display_speaker(sp)
-                    disp_escaped = (
-                        disp.replace("&", "&amp;")
-                        .replace("<", "&lt;")
-                        .replace(">", "&gt;")
-                    )
-                    idx = speaker_to_index.get(sp, 0)
-                    color = self._speaker_color(sp, idx)
-                    parts.append(
-                        f'<span style="color: {color}; font-weight: 600;">'
-                        f'[{disp_escaped}]</span> {seg_text_escaped}'
-                    )
-                else:
-                    parts.append(seg_text_escaped)
-            display_html = " ".join(parts).strip()
-            if display_html:
-                self._transcript_edit.setHtml(display_html)
-            else:
-                self._transcript_edit.setPlainText(text)
-        else:
-            self._transcript_edit.setPlainText(text)
-
-        # Segments table — color-code the Speaker column via cell foreground.
-        self._segments_table.setRowCount(len(segments))
-        for i, seg in enumerate(segments):
-            start = seg.get("start", 0.0)
-            end = seg.get("end", 0.0)
-            speaker_orig = seg.get("speaker")
-            seg_text = seg.get("text", "")
-
-            self._segments_table.setItem(i, 0, QTableWidgetItem(_fmt_ts(start)))
-            self._segments_table.setItem(i, 1, QTableWidgetItem(_fmt_ts(end)))
-
-            if speaker_orig:
-                speaker_item = QTableWidgetItem(self._display_speaker(speaker_orig))
-                idx = speaker_to_index.get(speaker_orig, 0)
-                color = self._speaker_color(speaker_orig, idx)
-                # Subtle: just the text color, not a full background fill.
-                speaker_item.setForeground(QBrush(QColor(color)))
-            else:
-                speaker_item = QTableWidgetItem("—")
-            self._segments_table.setItem(i, 2, speaker_item)
-
-            self._segments_table.setItem(i, 3, QTableWidgetItem(seg_text))
-
-        # Populate the Speakers tab with rename UI per unique speaker.
-        self._populate_speakers_tab(segments, unique_speakers)
-
-        # Stats
-        for k, lbl in self._stats_labels.items():
-            v = stats.get(k, "—")
-            if k == "rtf":
-                lbl.setText(f"{float(v):.2f}×" if isinstance(v, (int, float)) else str(v))
-            elif k in ("duration_seconds", "processing_seconds"):
-                try:
-                    lbl.setText(f"{float(v):.2f}")
-                except (TypeError, ValueError):
-                    lbl.setText(str(v))
-            else:
-                lbl.setText(str(v) if v is not None else "—")
-
-    @Slot()
-    def _copy_transcript(self) -> None:
-        text = self._transcript_edit.toPlainText()
-        if not text:
-            return
-        try:
-            QApplication.clipboard().setText(text)
-        except Exception as exc:
-            self.log(f"Clipboard copy failed: {exc}")
-            return
-        self.log("Transcript copied to clipboard.")
-
-    # ============================================================ SPEAKERS TAB
-    def _build_speakers_tab(self) -> QWidget:
-        """Build the Speakers tab: rename + color-code each detected speaker.
-
-        Static structure (header, rows container, no-speakers message, Apply
-        button) is created here. The per-speaker rows are populated by
-        ``_populate_speakers_tab`` whenever a result is shown.
-        """
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
-
-        header = QLabel(
-            "Detected speakers. Type a custom name for each (e.g. \u201cTomi\u201d) "
-            "and click Apply Names. Names are applied to the Transcript tab, "
-            "the Segments table, and all exports."
-        )
-        header.setWordWrap(True)
-        header.setStyleSheet("color: #8b949e; font-size: 11px;")
-        layout.addWidget(header)
-
-        # Dynamic rows container — populated by _populate_speakers_tab.
-        self._speakers_rows_layout = QVBoxLayout()
-        self._speakers_rows_layout.setSpacing(6)
-        layout.addLayout(self._speakers_rows_layout)
-
-        # No-speakers message (shown for live-mode transcripts where
-        # speaker=None for every segment).
-        self._speakers_no_speakers_label = QLabel(
-            "No speakers detected in this transcript."
-        )
-        self._speakers_no_speakers_label.setStyleSheet(
-            "color: #8b949e; font-style: italic; padding: 12px;"
-        )
-        self._speakers_no_speakers_label.setWordWrap(True)
-        self._speakers_no_speakers_label.setVisible(False)
-        layout.addWidget(self._speakers_no_speakers_label)
-
-        # Apply Names button — same outlined style as the export buttons.
-        btn_row = QHBoxLayout()
-        btn_row.addStretch()
-        self._apply_speakers_btn = QPushButton("Apply Names")
-        self._apply_speakers_btn.setCursor(Qt.PointingHandCursor)
-        self._apply_speakers_btn.setObjectName("export_btn")
-        self._apply_speakers_btn.setEnabled(False)
-        self._apply_speakers_btn.clicked.connect(self._apply_speaker_names)
-        btn_row.addWidget(self._apply_speakers_btn)
-        layout.addLayout(btn_row)
-
-        layout.addStretch()
-
-        # Map: original speaker label → QLineEdit for the custom name.
-        # Populated by _populate_speakers_tab; read by _auto_apply_speaker_names.
-        self._speakers_inputs: dict[str, QLineEdit] = {}
-        return widget
-
-    def _populate_speakers_tab(
-        self,
-        segments: list,
-        unique_speakers: Optional[list[str]] = None,
-    ) -> None:
-        """Populate the Speakers tab from the given segments.
-
-        For each unique speaker: color swatch + original label + QLineEdit
-        (pre-filled with the current rename if one exists) + segment count +
-        word count. If there are no speakers, shows the no-speakers message
-        and disables the Apply button.
-
-        Args:
-            segments: The segment dicts currently being displayed.
-            unique_speakers: Optional pre-extracted ordered list of unique
-                speaker labels (avoids recomputation when the caller already
-                has it from ``_show_result``).
-        """
-        # Clear existing rows + input map. Each row is wrapped in a
-        # QWidget (its own QHBoxLayout) so cleanup is a single deleteLater
-        # per row — no nested-layout takeAt dance needed.
-        self._speakers_inputs.clear()
-        while self._speakers_rows_layout.count():
-            item = self._speakers_rows_layout.takeAt(0)
-            if item is None:
-                continue
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
-
-        # Extract unique speakers if not provided.
-        if unique_speakers is None:
-            unique_speakers = []
-            seen: set[str] = set()
-            for seg in segments:
-                sp = seg.get("speaker")
-                if sp and sp != "—" and sp not in seen:
-                    unique_speakers.append(sp)
-                    seen.add(sp)
-
-        if not unique_speakers:
-            self._speakers_no_speakers_label.setVisible(True)
-            self._apply_speakers_btn.setEnabled(False)
-            return
-
-        self._speakers_no_speakers_label.setVisible(False)
-        self._apply_speakers_btn.setEnabled(True)
-
-        # Per-speaker row: [swatch] [original label] [QLineEdit] [counts].
-        # Wrapped in a QWidget so the row can be deleted as a unit on
-        # re-population (single deleteLater call).
-        for idx, sp in enumerate(unique_speakers):
-            color = self._speaker_color(sp, idx)
-            seg_count = 0
-            word_count = 0
-            for s in segments:
-                if s.get("speaker") != sp:
-                    continue
-                seg_count += 1
-                words = s.get("words")
-                if isinstance(words, list) and words:
-                    word_count += len(words)
-                else:
-                    txt = s.get("text") or ""
-                    word_count += len(txt.split())
-
-            row_widget = QWidget()
-            row = QHBoxLayout(row_widget)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(8)
-
-            swatch = QLabel("\u25cf")  # ● filled circle
-            swatch.setStyleSheet(
-                f"color: {color}; font-size: 18px; font-weight: bold;"
-            )
-            swatch.setFixedWidth(22)
-            swatch.setAlignment(Qt.AlignCenter)
-            swatch.setToolTip(f"Color: {color}")
-            row.addWidget(swatch)
-
-            orig_label = QLabel(sp)
-            orig_label.setStyleSheet(
-                "color: #8b949e; font-family: 'JetBrains Mono', 'Cascadia Code', monospace;"
-            )
-            orig_label.setMinimumWidth(90)
-            row.addWidget(orig_label)
-
-            edit = QLineEdit()
-            edit.setPlaceholderText(sp)
-            # Pre-fill with existing rename (if any) — preserves user input
-            # across re-renders triggered by Apply Names.
-            edit.setText(self._speaker_names.get(sp, ""))
-            edit.setStyleSheet(
-                "QLineEdit { background-color: #0d1117; color: #e6edf3;"
-                " border: 1px solid #30363d; border-radius: 4px; padding: 4px 8px; }"
-                "QLineEdit:focus { border-color: #10b981; }"
-            )
-            edit.setMinimumWidth(140)
-            row.addWidget(edit, 1)
-            self._speakers_inputs[sp] = edit
-
-            count_lbl = QLabel(f"{seg_count} seg \u00b7 {word_count} words")
-            count_lbl.setStyleSheet("color: #8b949e; font-size: 11px;")
-            count_lbl.setMinimumWidth(110)
-            row.addWidget(count_lbl)
-
-            self._speakers_rows_layout.addWidget(row_widget)
-
-    def _display_speaker(self, original: Optional[str]) -> Optional[str]:
-        """Return the renamed speaker if one is set, else the original.
-
-        Used everywhere a speaker label is rendered for display or export:
-        Transcript tab, Segments table, and ``_export_current``.
-        """
-        if not original:
-            return original
-        renamed = self._speaker_names.get(original)
-        if renamed and renamed.strip():
-            return renamed.strip()
-        return original
-
-    @staticmethod
-    def _speaker_color(original: Optional[str], fallback_index: int) -> str:
-        """Color for a speaker label.
-
-        Parses ``Speaker N`` (1-indexed) → ``SPEAKER_COLORS[(N-1) % len]``.
-        Non-conforming labels (or None) fall back to enumeration index.
-        """
-        if original:
-            m = re.match(r"^Speaker\s+(\d+)$", original)
-            if m:
-                n = int(m.group(1))
-                return SPEAKER_COLORS[(n - 1) % len(SPEAKER_COLORS)]
-        return SPEAKER_COLORS[fallback_index % len(SPEAKER_COLORS)]
-
-    def _auto_apply_speaker_names(self) -> None:
-        """Read all QLineEdit values into ``self._speaker_names`` (no re-render).
-
-        Called by ``_export_current`` so the user does NOT have to click
-        Apply Names before exporting — the latest typed values are picked
-        up automatically.
-        """
-        for sp, edit in self._speakers_inputs.items():
-            text = edit.text().strip()
-            if text:
-                self._speaker_names[sp] = text
-            else:
-                # Remove any stale rename so the original label shows through.
-                self._speaker_names.pop(sp, None)
-
-    @Slot()
-    def _apply_speaker_names(self) -> None:
-        """Apply button handler — read LineEdits, then re-render the result.
-
-        Re-renders the Transcript + Segments table with the new speaker
-        names. The Speakers tab itself is also rebuilt, but the LineEdit
-        values are preserved via ``self._speaker_names`` (which was just
-        updated by ``_auto_apply_speaker_names``).
-        """
-        self._auto_apply_speaker_names()
-
-        if not self._current_result_item:
-            return
-        if self._current_result_item not in self._results_store:
-            return
-
-        filename, text, segments, stats = self._results_store[self._current_result_item]
-        self._show_result(self._current_result_item, text, segments, stats)
-        self.log("Speaker names applied.")
-
-        # Update ctx with the renamed segments so the Export page uses them
-        # (the Export page reads ctx.last_transcript / ctx.last_segments,
-        # which otherwise contain the ORIGINAL speaker labels — "Speaker 1"
-        # instead of the user-typed "Tomi").
-        try:
-            renamed_segments = [
-                {
-                    **seg,
-                    "speaker": (
-                        self._display_speaker(seg.get("speaker"))
-                        if seg.get("speaker") else seg.get("speaker")
-                    ),
-                }
-                for seg in segments
-            ]
-            self.ctx.set_last_transcript(text, renamed_segments, filename)
-        except Exception:
-            pass
-
-    def _export_current(self, fmt: str) -> None:
-        if self._current_result_item is None:
-            self.log("Nothing to export yet.")
-            return
-        # M1: Read segments from self._results_store (has full data:
-        # words, language, confidence) instead of the QTableWidget (which
-        # only has the 4 display columns: start, end, speaker, text).
-        # This way the exported JSON/CSV/etc. retains word-level timestamps
-        # and per-segment confidence from the ASR engine.
-        if self._current_result_item not in self._results_store:
-            self.log("Result not found in store — cannot export.")
-            return
-
-        # Auto-apply speaker renames from the Speakers tab LineEdits so the
-        # user does NOT have to click "Apply Names" before exporting — the
-        # latest typed values are picked up automatically.
-        self._auto_apply_speaker_names()
-
-        filename, text, segments, stats = self._results_store[self._current_result_item]
-        if not segments:
-            # Fallback: reconstruct a single segment from the displayed text.
-            # (Happens for legacy MOSS-mode transcripts where the structured
-            # text came from parsing [S01] markers rather than segment dicts.)
-            segments = [{
-                "start": 0.0,
-                "end": 0.0,
-                "text": text,
-                "speaker": None,
-                "words": [],
-                "language": None,
-                "confidence": None,
-            }]
-
-        # Apply speaker renames to the segments destined for export so the
-        # TXT/SRT/VTT/JSON/CSV/MD/DOCX outputs all use the renamed labels
-        # (e.g. "Tomi" instead of "Speaker 1"). Words/etc. are preserved
-        # untouched via dict spread — only the "speaker" key is rewritten.
-        segments = [
-            {
-                **seg,
-                "speaker": (
-                    self._display_speaker(seg.get("speaker"))
-                    if seg.get("speaker") else seg.get("speaker")
-                ),
-            }
-            for seg in segments
-        ]
-
-        # Update ctx with the renamed segments so the standalone Export
-        # page (which reads ctx.last_transcript / ctx.last_segments) also
-        # sees the renamed speaker labels if the user exports from there
-        # later. Without this, the Export page would still show the
-        # ORIGINAL "Speaker 1" labels.
-        try:
-            self.ctx.set_last_transcript(text, segments, filename)
-        except Exception:
-            pass
-
-        # Rebuild the full_text passed to the exporter so TXT (which uses
-        # full_text when non-empty) and JSON's "text" field also reflect
-        # the renamed speaker prefixes — matches the displayed Transcript.
-        if segments:
-            parts = []
-            for seg in segments:
-                seg_text = (seg.get("text") or "").strip()
-                if not seg_text:
-                    continue
-                sp = seg.get("speaker")
-                if sp:
-                    parts.append(f"[{sp}] {seg_text}")
-                else:
-                    parts.append(seg_text)
-            export_text = " ".join(parts).strip() or text
-        else:
-            export_text = text
-
-        base, _ = os.path.splitext(filename)
-        default = f"{base}.{fmt}"
-        path, _ = QFileDialog.getSaveFileName(
-            self, f"Export {fmt.upper()}", default, f"{fmt.upper()} (*.{fmt})"
-        )
-        if not path:
-            return
-        try:
-            # Use the Export Engine for all formats.
-            from ...pipeline.adapters.export_engine import MultiFormatExportEngine
-            from ...pipeline.types import TranscriptSegment
-
-            # Convert dict segments to TranscriptSegment objects, preserving
-            # ALL fields (words, language, confidence) — not just the 4
-            # columns shown in the QTableWidget.
-            ts_segments = []
-            for seg in segments:
-                speaker = seg.get("speaker")
-                if speaker == "—":
-                    speaker = None
-                ts_segments.append(TranscriptSegment(
-                    text=seg.get("text", ""),
-                    start=float(seg.get("start", 0.0) or 0.0),
-                    end=float(seg.get("end", 0.0) or 0.0),
-                    speaker=speaker,
-                    words=seg.get("words") or [],
-                    language=seg.get("language"),
-                    confidence=seg.get("confidence"),
-                ))
-
-            exporter = MultiFormatExportEngine()
-            content = exporter.export(ts_segments, export_text, fmt)
-
-            # DOCX returns a file path (binary format), not string content.
-            if fmt == "docx":
-                # content is a temp file path — copy it to the destination.
-                import shutil
-                shutil.copy2(content, path)
-                try:
-                    os.unlink(content)  # Clean up temp file.
-                except Exception:
-                    pass
-            else:
-                with open(path, "w", encoding="utf-8") as fh:
-                    fh.write(content)
-
-            self.log(f"Exported {fmt.upper()} → {path}")
-        except Exception as exc:
-            self.log(f"Export failed: {exc}")
-
-    # ============================================================ ELAPSED
-    def _start_elapsed_timer(self) -> None:
-        if self._elapsed_timer is None:
-            self._elapsed_timer = QTimer(self)
-            self._elapsed_timer.timeout.connect(self._tick_elapsed)
-        self._elapsed_start = time.time()  # CRITICAL: set the start time
-        self._elapsed_seconds = 0.0
-        self._elapsed_label.setText("00:00")
-        self._elapsed_timer.start(1000)
-        # Start the waveform indicator.
-        self._processing_indicator.start()
-
-    def _stop_elapsed_timer(self) -> None:
-        if self._elapsed_timer is not None:
-            self._elapsed_timer.stop()
-        # Stop the waveform indicator.
-        self._processing_indicator.stop()
-
-    @Slot()
-    def _tick_elapsed(self) -> None:
-        self._elapsed_seconds = time.time() - self._elapsed_start
-        m = int(self._elapsed_seconds // 60)
-        s = int(self._elapsed_seconds % 60)
-        self._elapsed_label.setText(f"{m:02d}:{s:02d}")
-
-    # ============================================================ Refresh
     def refresh(self) -> None:
-        self._populate_language_combo()
         self._update_action_state()
 
-    # ============================================================ Styling
-    @staticmethod
-    def _group_style() -> str:
-        return (
-            """
-            QGroupBox {
-                color: #e6edf3; font-size: 10px; font-weight: 700;
-                border: 1px solid #30363d; border-radius: 10px;
-                margin-top: 14px; padding-top: 10px;
-                background-color: #0d1117;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin; subcontrol-position: top left;
-                padding: 2px 10px; color: #10b981;
-            }
-            """
-        )
+    # Files can be dropped anywhere on the page.
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
 
-    @staticmethod
-    def _button_style() -> str:
-        return (
-            """
-            QPushButton {
-                background-color: #21262d; color: #e6edf3;
-                border: 1px solid #30363d; border-radius: 6px;
-                padding: 8px 14px; font-weight: 600;
-            }
-            QPushButton:hover { background-color: #30363d; border-color: #10b981; }
-            QPushButton:pressed { background-color: #1c232c; }
-            QPushButton:disabled { color: #4b5563; background-color: #161b22; }
-            """
-        )
+    def dropEvent(self, event) -> None:
+        self._add_files([u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()])
+        event.acceptProposedAction()
 
-
-# --------------------------------------------------------------------------
-# Drop zone widget
-# --------------------------------------------------------------------------
 
 class _DropZone(QFrame):
-    """A drag-and-drop target. Emits ``files_dropped(list[str])``.
-
-    Click-to-browse is DISABLED — use the Browse Files button instead.
-    """
-
-    files_dropped = Signal(list)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAcceptDrops(True)
+    def __init__(self):
+        super().__init__()
         self.setObjectName("dropZone")
         self.setStyleSheet(
-            """
-            QFrame#dropZone {
-                background-color: #0d1117;
-                border: 2px dashed #30363d;
-                border-radius: 10px;
-            }
-            QFrame#dropZone:hover {
-                border-color: #10b981;
-                background-color: #11161d;
-            }
-            QLabel#dzTitle { color: #e6edf3; font-size: 12px; font-weight: 700; }
-            QLabel#dzSub { color: #8b949e; font-size: 10px; }
-            """
-        )
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(2)
-
-        title = QLabel("Drop audio / video files here")
-        title.setObjectName("dzTitle")
-        title.setAlignment(Qt.AlignCenter)
-        layout.addWidget(title)
-        sub = QLabel(
-            "Supports " + ", ".join(sorted(ALL_SUPPORTED_FORMATS)) +
-            "  -  video is auto-extracted via FFmpeg"
-        )
-        sub.setObjectName("dzSub")
-        sub.setAlignment(Qt.AlignCenter)
-        sub.setWordWrap(True)
-        layout.addWidget(sub)
-        layout.addStretch()
-
-    # ----- Drag & drop only (no click handler) -----
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-        else:
-            event.ignore()
-
-    def dragMoveEvent(self, event) -> None:
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-        else:
-            event.ignore()
-
-    def dropEvent(self, event: QDropEvent) -> None:
-        paths: list[str] = []
-        for url in event.mimeData().urls():
-            p = url.toLocalFile()
-            if p:
-                paths.append(p)
-        if paths:
-            self.files_dropped.emit(paths)
-            event.acceptProposedAction()
-        else:
-            event.ignore()
-
-
-# --------------------------------------------------------------------------
-# Small utilities
-# --------------------------------------------------------------------------
-
-def _parse_segments_from_text(text: str) -> list:
-    """Parse legacy structured transcript text into segment dicts.
-
-    Handles the [S01] / [S01] [00:00:00-00:05:00] format previously produced
-    by the MOSS engine (removed in V2.1). Kept so old saved transcripts still
-    render correctly when loaded from history.
-
-    Two formats:
-    1. [S01] [00:00:00-00:05:00] text (with timestamps)
-    2. [S01] text (speaker only, no timestamps)
-    """
-    import re
-    segments = []
-
-    # Try with timestamps first.
-    pattern_ts = r'\[S(\d+)\]\s*\[([0-9:.]+)-([0-9:.]+)\]\s*(.*?)(?=\[S\d+\]|\Z)'
-    matches = re.findall(pattern_ts, text, re.DOTALL)
-    if matches:
-        for match in matches:
-            speaker_num, start_str, end_str, seg_text = (
-                match[0], match[1], match[2], match[3].strip()
-            )
-            if seg_text:
-                segments.append({
-                    "start": _parse_ts_str(start_str),
-                    "end": _parse_ts_str(end_str),
-                    "text": seg_text,
-                    "speaker": f"Speaker {int(speaker_num)}",
-                })
-        return segments
-
-    # Try without timestamps (speaker only).
-    pattern_no_ts = r'\[S(\d+)\]\s*(.*?)(?=\[S\d+\]|\Z)'
-    matches = re.findall(pattern_no_ts, text, re.DOTALL)
-    if matches:
-        for j, match in enumerate(matches):
-            speaker_num, seg_text = match[0], match[1].strip()
-            if seg_text:
-                segments.append({
-                    "start": float(j),  # placeholder
-                    "end": float(j + 1),
-                    "text": seg_text,
-                    "speaker": f"Speaker {int(speaker_num)}",
-                })
-        return segments
-
-    return segments
-
-
-def _parse_ts_str(ts_str: str) -> float:
-    """Parse a timestamp string (HH:MM:SS, MM:SS, or SS.mmm) to seconds."""
-    ts_str = ts_str.strip()
-    parts = ts_str.split(":")
-    try:
-        if len(parts) == 3:
-            h, m, s = parts
-            return float(h) * 3600 + float(m) * 60 + float(s)
-        elif len(parts) == 2:
-            m, s = parts
-            return float(m) * 60 + float(s)
-        else:
-            return float(ts_str)
-    except (ValueError, IndexError):
-        return 0.0
-
-
-def _fmt_ts(seconds: float) -> str:
-    """Format seconds as ``HH:MM:SS.mmm`` for display."""
-    try:
-        s = float(seconds)
-    except (TypeError, ValueError):
-        return "00:00:00.000"
-    if s < 0:
-        s = 0.0
-    h = int(s // 3600)
-    m = int((s % 3600) // 60)
-    sec = s % 60
-    return f"{h:02d}:{m:02d}:{sec:06.3f}"
-
-
-def _parse_ts(text: str) -> float:
-    """Inverse of ``_fmt_ts`` — best-effort."""
-    try:
-        parts = text.strip().split(":")
-        if len(parts) == 3:
-            h, m, s = parts
-            return int(h) * 3600 + int(m) * 60 + float(s)
-        if len(parts) == 2:
-            m, s = parts
-            return int(m) * 60 + float(s)
-        return float(text)
-    except Exception:
-        return 0.0
+            "QFrame#dropZone { border: 2px dashed #30363d; border-radius: 10px; }"
+            "QFrame#dropZone:hover { border-color: #10b981; }")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(20, 14, 20, 14)
+        text = QLabel("Drop recordings, videos or folders here, or")
+        self.choose = QPushButton("Choose files…")
+        self.choose.setCursor(Qt.PointingHandCursor)
+        row.addStretch()
+        row.addWidget(text)
+        row.addWidget(self.choose)
+        row.addStretch()
