@@ -136,7 +136,7 @@ def test_minimising_or_changing_page_keeps_recording(qapp, window, live, engines
     assert live._is_recording
     live._on_stop()
     saved = window._pages["history"].ctx.history_store.get_all()[0]
-    assert saved.text == "Igen." and saved.segments[0]["speaker"] == "Speaker 1"
+    assert saved.text == "Precise 1 s." and saved.segments[0]["speaker"] == "Speaker 1"
     assert saved.file_path.endswith(".wav")
 
 
