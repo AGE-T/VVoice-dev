@@ -1,10 +1,37 @@
 # VibeVoice Studio
 
+<p align="center">
+  <img src="assets/logo.png" alt="VibeVoice Studio" width="120"/>
+</p>
+
 Offline speech-to-text for Windows with speaker labels. Files or live
 microphone in, text and subtitles out. Everything runs on your own computer, and
 nothing is sent anywhere.
 
-[Magyar leírás](README_HU.md) · [Changes](CHANGELOG.md)
+![A finished transcript with three speakers](docs/screenshots/files.png)
+
+[🇭🇺 Magyar leírás](README_HU.md) ·
+[Download](../../releases) ·
+[Changes](CHANGELOG.md) ·
+[**☕ Support**](#support)
+
+<table align="center">
+<tr><td align="center">
+
+<h3>☕ Do you like VibeVoice Studio?</h3>
+
+If you find this project helpful and want to support my work, feel free to buy me a coffee!
+
+<a href="https://revolut.me/hojsz?currency=EUR&amp;amount=500&amp;note=5eur"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee%20%285%20%E2%82%AC%29-0666EB?style=for-the-badge&amp;logo=revolut&amp;logoColor=white" alt="Revolut" height="42"/></a>
+&nbsp;
+<a href="https://ko-fi.com/thomashoysgameaudio"><img src="https://img.shields.io/badge/Support%20me%20on%20Ko--fi-FF5E5B?style=for-the-badge&amp;logo=kofi&amp;logoColor=white" alt="Ko-fi" height="42"/></a>
+
+<sub>Revolut opens with 5 € filled in and you can change the amount. No Revolut account needed: a bank card, Apple Pay or Google Pay works too.</sub>
+
+</td></tr>
+</table>
+
+---
 
 ## What it does
 
@@ -16,9 +43,12 @@ nothing is sent anywhere.
 - Saves Word, text, subtitle (SRT, VTT), CSV, Markdown and JSON files
 - Searchable history
 
+![The Live page](docs/screenshots/live.png)
+
 ## Install
 
-Run `VibeVoiceStudio_2.0.0_Setup.exe`. It has everything inside, the models too:
+Download `VibeVoiceStudio_2.0.0_Setup.exe` from the
+[releases](../../releases) and run it. It has everything inside, the models too:
 no Python, no download, no account. It does not ask for administrator rights.
 
 - Windows 10 (1903 or newer) or 11, 64-bit
@@ -74,3 +104,24 @@ step with it, and makes the installer. It needs Visual Studio 2022 (C++) and Inn
 Setup.
 
 Components made by others: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+---
+
+<a id="support"></a>
+## ☕ Support
+
+<table align="center">
+<tr><td align="center">
+
+<h3>☕ Do you like VibeVoice Studio?</h3>
+
+If you find this project helpful and want to support my work, feel free to buy me a coffee!
+
+<a href="https://revolut.me/hojsz?currency=EUR&amp;amount=500&amp;note=5eur"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee%20%285%20%E2%82%AC%29-0666EB?style=for-the-badge&amp;logo=revolut&amp;logoColor=white" alt="Revolut" height="42"/></a>
+&nbsp;
+<a href="https://ko-fi.com/thomashoysgameaudio"><img src="https://img.shields.io/badge/Support%20me%20on%20Ko--fi-FF5E5B?style=for-the-badge&amp;logo=kofi&amp;logoColor=white" alt="Ko-fi" height="42"/></a>
+
+<sub>Revolut opens with 5 € filled in and you can change the amount. No Revolut account needed: a bank card, Apple Pay or Google Pay works too.</sub>
+
+</td></tr>
+</table>

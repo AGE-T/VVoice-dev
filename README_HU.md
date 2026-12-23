@@ -1,10 +1,37 @@
 # VibeVoice Studio
 
+<p align="center">
+  <img src="assets/logo.png" alt="VibeVoice Studio" width="120"/>
+</p>
+
 Internet nélkül működő beszédfelismerő Windowsra, beszélők szerinti bontással.
 Fájlból vagy élő mikrofonból készít szöveget és feliratot. Minden a saját
 gépeden fut, semmit nem küld el.
 
-[English](README.md) · [Változások](CHANGELOG.md)
+![Kész leirat három beszélővel](docs/screenshots/files.png)
+
+[🇬🇧 English](README.md) ·
+[Letöltés](../../releases) ·
+[Változások](CHANGELOG.md) ·
+[**☕ Támogatás**](#support)
+
+<table align="center">
+<tr><td align="center">
+
+<h3>☕ Tetszik a VibeVoice Studio?</h3>
+
+Ha hasznosnak találod a projektet és szeretnéd támogatni a munkámat, meghívhatsz egy kávéra!
+
+<a href="https://revolut.me/hojsz?currency=EUR&amp;amount=500&amp;note=5eur"><img src="https://img.shields.io/badge/Megh%C3%ADvlak%20egy%20k%C3%A1v%C3%A9ra%20%285%20%E2%82%AC%29-0666EB?style=for-the-badge&amp;logo=revolut&amp;logoColor=white" alt="Revolut" height="42"/></a>
+&nbsp;
+<a href="https://ko-fi.com/thomashoysgameaudio"><img src="https://img.shields.io/badge/T%C3%A1mogat%C3%A1s%20Ko--fi--n-FF5E5B?style=for-the-badge&amp;logo=kofi&amp;logoColor=white" alt="Ko-fi" height="42"/></a>
+
+<sub>A Revolut 5 €-val előre kitöltve nyílik meg, az összeg átírható. Revolut-fiók nem kell hozzá: bankkártya, Apple Pay vagy Google Pay is jó.</sub>
+
+</td></tr>
+</table>
+
+---
 
 ## Mit tud?
 
@@ -15,9 +42,12 @@ gépeden fut, semmit nem küld el.
 - Mentés Word, szöveg, felirat (SRT, VTT), CSV, Markdown és JSON formátumba
 - Kereshető előzmények
 
+![A Live oldal](docs/screenshots/live.png)
+
 ## Telepítés
 
-Indítsd el a `VibeVoiceStudio_2.0.0_Setup.exe` fájlt. Minden benne van, a modellek
+Töltsd le a `VibeVoiceStudio_2.0.0_Setup.exe` fájlt a
+[kiadások](../../releases) közül, és indítsd el. Minden benne van, a modellek
 is: nem kell Python, letöltés vagy regisztráció, és rendszergazdai jogot sem kér.
 
 - 64 bites Windows 10 (1903 vagy újabb) vagy 11
@@ -59,3 +89,24 @@ Az utolsó parancs elkészíti az exét és a telepítőt, és közben minden l�
 kipróbál. Visual Studio 2022 (C++) és Inno Setup kell hozzá.
 
 Mások munkái a programban: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+---
+
+<a id="support"></a>
+## ☕ Támogatás
+
+<table align="center">
+<tr><td align="center">
+
+<h3>☕ Tetszik a VibeVoice Studio?</h3>
+
+Ha hasznosnak találod a projektet és szeretnéd támogatni a munkámat, meghívhatsz egy kávéra!
+
+<a href="https://revolut.me/hojsz?currency=EUR&amp;amount=500&amp;note=5eur"><img src="https://img.shields.io/badge/Megh%C3%ADvlak%20egy%20k%C3%A1v%C3%A9ra%20%285%20%E2%82%AC%29-0666EB?style=for-the-badge&amp;logo=revolut&amp;logoColor=white" alt="Revolut" height="42"/></a>
+&nbsp;
+<a href="https://ko-fi.com/thomashoysgameaudio"><img src="https://img.shields.io/badge/T%C3%A1mogat%C3%A1s%20Ko--fi--n-FF5E5B?style=for-the-badge&amp;logo=kofi&amp;logoColor=white" alt="Ko-fi" height="42"/></a>
+
+<sub>A Revolut 5 €-val előre kitöltve nyílik meg, az összeg átírható. Revolut-fiók nem kell hozzá: bankkártya, Apple Pay vagy Google Pay is jó.</sub>
+
+</td></tr>
+</table>
