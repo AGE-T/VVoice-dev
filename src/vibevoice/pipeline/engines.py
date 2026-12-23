@@ -21,8 +21,8 @@ from typing import Optional
 import numpy as np
 
 from .types import (
-    AudioChunk, TranscriptSegment, AsrOptions,
-    EngineInfo, EngineCapabilities, CancelToken, PipelineProgress,
+    TranscriptSegment, AsrOptions,
+    EngineInfo, EngineCapabilities, CancelToken,
 )
 
 

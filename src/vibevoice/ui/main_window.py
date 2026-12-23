@@ -5,9 +5,10 @@ Professional multi-page desktop application with a left sidebar navigation
 and a QStackedWidget for page switching.
 """
 from __future__ import annotations
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QStackedWidget, QStatusBar, QLabel,
+    QMessageBox,
 )
 
 from .app_context import app_context
@@ -86,6 +87,27 @@ class MainWindow(QMainWindow):
         self._status_timer.timeout.connect(self._update_engine_status)
         self._status_timer.start(2000)
         self._update_engine_status()
+
+    def closeEvent(self, event) -> None:
+        """Save a live recording and stop the workers before exiting."""
+        live, files = self._pages["live"], self._pages["transcription"]
+        if getattr(live, "_stopping", False):
+            event.ignore()  # already saving; the user can close it afterwards
+            return
+        worker = files._pipeline_worker
+        busy = worker is not None and worker.isRunning()
+        if live._is_recording or busy:
+            what = ("A live recording is running. Stop it, save it and exit?"
+                    if live._is_recording else
+                    "A transcription is running. Cancel it and exit?")
+            if QMessageBox.question(self, "VibeVoice Studio", what) != QMessageBox.Yes:
+                event.ignore()
+                return
+        live.shutdown()
+        if busy:
+            worker.cancel()
+            worker.wait(30000)
+        super().closeEvent(event)
 
     def _navigate(self, page_key: str) -> None:
         if page_key in self._page_index:

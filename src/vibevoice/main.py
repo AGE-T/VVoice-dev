@@ -15,7 +15,7 @@ from pathlib import Path
 from PySide6.QtWidgets import (
     QApplication, QDialog, QVBoxLayout, QLabel, QProgressBar, QTextEdit,
 )
-from PySide6.QtCore import QFile, QTextStream, Qt, QThread, Signal
+from PySide6.QtCore import QFile, QTextStream, QThread, Signal
 from PySide6.QtGui import QFont, QPalette, QColor
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -36,7 +36,6 @@ from PySide6.QtGui import QFont, QPalette, QColor
 # otherwise transformers' importlib.util.find_spec("torchcodec") raises
 # "ValueError: torchcodec.__spec__ is None".
 # ─────────────────────────────────────────────────────────────────────────
-import importlib.machinery as _machinery
 import importlib.util as _util
 import types as _types
 

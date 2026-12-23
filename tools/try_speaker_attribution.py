@@ -6,10 +6,10 @@ Tests whether faster-whisper word timestamps can be reliably combined
 with Pyannote speaker turns to produce accurate word-level speaker attribution.
 
 Usage:
-    python test_gate2_speaker_attribution.py <audio_file> [--min-speakers N] [--max-speakers N] [--language CODE]
+    python tools/try_speaker_attribution.py <audio_file> [--min-speakers N] [--max-speakers N] [--language CODE]
 
 Example:
-    python test_gate2_speaker_attribution.py meeting.mp3 --language hu --min-speakers 2 --max-speakers 3
+    python tools/try_speaker_attribution.py meeting.mp3 --language hu --min-speakers 2 --max-speakers 3
 """
 import sys
 import os
@@ -19,7 +19,7 @@ import warnings
 
 warnings.filterwarnings("ignore", message=".*torchcodec.*", category=UserWarning)
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 
 def load_faster_whisper():
@@ -183,7 +183,7 @@ def main():
     print("V"*60 + "\n")
 
     if len(sys.argv) < 2:
-        print("Usage: python test_gate2_speaker_attribution.py <audio_file> [--min-speakers N] [--max-speakers N] [--language CODE]")
+        print("Usage: python tools/try_speaker_attribution.py <audio_file> [--min-speakers N] [--max-speakers N] [--language CODE]")
         sys.exit(1)
 
     audio_path = sys.argv[1]

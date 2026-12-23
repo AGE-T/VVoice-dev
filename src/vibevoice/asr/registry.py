@@ -27,7 +27,7 @@ import logging
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from ..pipeline.types import EngineCapabilities, EngineInfo
+from ..pipeline.types import EngineCapabilities
 
 logger = logging.getLogger(__name__)
 

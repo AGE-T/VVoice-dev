@@ -3,7 +3,6 @@ VibeVoice Studio — System Information Utilities
 """
 from __future__ import annotations
 import sys, platform, shutil, subprocess
-from typing import Optional
 
 
 def get_python_version() -> str:

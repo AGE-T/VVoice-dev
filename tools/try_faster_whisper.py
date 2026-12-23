@@ -9,10 +9,10 @@ This script validates faster-whisper on Windows:
 4. Reports speed, word timestamps, and quality
 
 Usage:
-    python test_faster_whisper.py <audio_file>
+    python tools/try_faster_whisper.py <audio_file>
 
 Example:
-    python test_faster_whisper.py test_hungarian.mp3
+    python tools/try_faster_whisper.py test_hungarian.mp3
 """
 import sys
 import os
@@ -20,7 +20,7 @@ import time
 import json
 
 # Add src to path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 
 def check_ctranslate2():
@@ -198,8 +198,8 @@ def main():
     print()
 
     if len(sys.argv) < 2:
-        print("Usage: python test_faster_whisper.py <audio_file>")
-        print("Example: python test_faster_whisper.py test_hungarian.mp3")
+        print("Usage: python tools/try_faster_whisper.py <audio_file>")
+        print("Example: python tools/try_faster_whisper.py test_hungarian.mp3")
         sys.exit(1)
 
     audio_path = sys.argv[1]

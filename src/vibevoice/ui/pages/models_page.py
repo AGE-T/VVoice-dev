@@ -49,7 +49,6 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
 from PySide6.QtCore import Qt, QThread, QObject, Signal, QTimer, Slot
@@ -1085,7 +1084,7 @@ class ModelsPage(BasePage):
 
         self._progress_label = QLabel("")
         self._progress_label.setStyleSheet(
-            f"color: #e5e7eb; font-size: 10px; font-weight: 600; background: transparent;"
+            "color: #e5e7eb; font-size: 10px; font-weight: 600; background: transparent;"
         )
         outer.addWidget(self._progress_label)
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Optional, Callable
+from typing import Optional
 import numpy as np
 
 
@@ -227,7 +227,7 @@ class AsrOptions:
     batch_size: int = 1               # parallel chunks (reserved, 1=safest)
     word_timestamps: bool = True      # faster-whisper default (needed for M2)
     condition_on_prev_tokens: bool = False
-    compression_ratio_threshold: float = 1.35
+    compression_ratio_threshold: float = 2.4
     no_speech_threshold: float = 0.6
     logprob_threshold: float = -1.0
     # Whisper's hard limit is 448 TOTAL tokens (prompt + generated). The prompt

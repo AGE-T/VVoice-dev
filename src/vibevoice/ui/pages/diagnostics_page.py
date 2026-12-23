@@ -42,7 +42,6 @@ from __future__ import annotations
 import importlib
 import os
 import platform
-import sys
 import time
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
@@ -56,13 +55,12 @@ from PySide6.QtWidgets import (
 from .base_page import BasePage
 from ...utils.system_info import (
     get_system_summary, get_pytorch_info, get_cpu_info, get_ram_info,
-    get_disk_info, get_bitsandbytes_version,
-    get_python_version, get_app_version,
+    get_disk_info, get_python_version, get_app_version,
 )
 from ...utils.gpu import get_gpu_info, get_device
 from ...utils.ffmpeg import is_ffmpeg_available, get_ffmpeg_version, find_ffmpeg
 from ...downloaders.huggingface_downloader import (
-    get_models_dir, is_model_cached, get_model_path, get_hf_token, has_hf_token,
+    get_models_dir, is_model_cached, get_model_path, get_hf_token,
 )
 from ...asr.models import get_all_models
 

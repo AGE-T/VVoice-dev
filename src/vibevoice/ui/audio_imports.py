@@ -10,7 +10,6 @@ ensures UI pages import gracefully even if PySide6 is somehow missing.
 """
 from __future__ import annotations
 
-from typing import Optional
 
 
 def get_waveform_widget():

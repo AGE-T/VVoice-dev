@@ -25,9 +25,8 @@ v2.0 planned improvements:
 """
 from __future__ import annotations
 
-from typing import Optional
 from ..types import TranscriptSegment, EngineInfo
-from ..engines import ExportEngine, EngineLoadError, EngineRuntimeError
+from ..engines import ExportEngine, EngineRuntimeError
 
 
 class MultiFormatExportEngine(ExportEngine):
@@ -181,7 +180,7 @@ class MultiFormatExportEngine(ExportEngine):
         """
         try:
             from docx import Document
-            from docx.shared import Pt, RGBColor
+            from docx.shared import RGBColor
         except ImportError:
             raise EngineRuntimeError(
                 "python-docx is not installed.\n"
@@ -194,7 +193,7 @@ class MultiFormatExportEngine(ExportEngine):
         doc = Document()
 
         # Title
-        title = doc.add_heading("Transcript", level=1)
+        doc.add_heading("Transcript", level=1)
 
         # Segments
         for seg in segments:
@@ -238,6 +237,5 @@ class MultiFormatExportEngine(ExportEngine):
     @staticmethod
     def _fmt_ts(seconds: float) -> str:
         s = max(0.0, float(seconds))
-        m = int(s // 60)
-        sec = int(s % 60)
-        return f"{m:02d}:{sec:02d}"
+        h, m, sec = int(s // 3600), int(s % 3600 // 60), int(s % 60)
+        return f"{h}:{m:02d}:{sec:02d}" if h else f"{m:02d}:{sec:02d}"

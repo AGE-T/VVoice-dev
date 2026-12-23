@@ -43,17 +43,15 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFrame, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
     QProgressBar, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from .base_page import BasePage
-from ...asr.models import get_all_models, get_available_models
+from ...asr.models import get_available_models
 from ...downloaders.huggingface_downloader import (
-    download_model, get_model_path, get_models_dir, get_hf_token,
-    has_hf_token, is_model_cached,
+    download_model, get_model_path, get_models_dir, has_hf_token, is_model_cached,
 )
 
 
@@ -278,7 +276,7 @@ class _CT2DownloadWorker(QObject):
         self._repo_id = repo_id
 
     def run(self) -> None:
-        from ...pipeline.adapters.faster_whisper_asr_engine import FasterWhisperAsrEngine
+        from ...asr.engines.faster_whisper.engine import FasterWhisperAsrEngine
         try:
             self.log.emit("Loading CT2 model (downloads if not cached)…")
             engine = FasterWhisperAsrEngine()

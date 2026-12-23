@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .types import AsrAdapter, AsrAdapterState, AsrLoadStage, AsrModelMeta
-from .adapter_factory import get_adapter, release_adapter
+from .adapter_factory import get_adapter
 from .models import DEFAULT_MODEL_ID, get_all_models, get_available_models, get_model_meta
 
 # Persisted settings location.

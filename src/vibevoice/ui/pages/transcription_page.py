@@ -39,7 +39,6 @@ from typing import Optional
 
 from PySide6.QtCore import (
     Qt,
-    QThread,
     QTimer,
     Signal,
     Slot,
@@ -78,10 +77,7 @@ from .pipeline_worker import PipelineWorker
 from ...store.history import HistoryEntry
 from ...utils.ffmpeg import (
     ALL_SUPPORTED_FORMATS,
-    extract_audio_from_video,
     is_supported_file,
-    is_video_file,
-    get_media_duration,
 )
 
 
@@ -241,6 +237,8 @@ class TranscriptionPage(BasePage):
         self._current_result_item: Optional[str] = None
         # Map item_id → (filename, path). Used by the worker + history entries.
         self._items: dict[str, tuple[str, str]] = {}
+        self._run_ids: list[str] = []        # rows of the current run, in order
+        self._finished_ids: set[str] = set()  # rows already transcribed
         # Selected mode key (always "whisper_diarization" now — MOSS was
         # removed in V2.1). Kept as instance state so legacy saved settings
         # that say "moss_e2e" or "whisper_only" get cleanly normalized back
@@ -634,13 +632,18 @@ class TranscriptionPage(BasePage):
     def _set_row_status_by_filename(
         self, filename: str, icon: str, suffix: str = ""
     ) -> None:
-        """Helper — find a row by filename (used by pipeline callbacks)."""
-        for i in range(self._file_list.count()):
-            it = self._file_list.item(i)
-            item_id = it.data(Qt.UserRole)
-            entry = self._items.get(item_id)
-            if entry and entry[0] == filename:
+        """Set the row of the file being processed (pipeline callbacks).
+
+        Files are processed in order, so of two files with the same name the
+        first one that is not finished in this run is meant.
+        """
+        for item_id in self._run_ids:
+            if self._items.get(item_id, ("",))[0] == filename:
                 self._set_row_status(item_id, icon, suffix)
+                if icon == self.ICON_DONE:
+                    self._finished_ids.add(item_id)
+                if icon in (self.ICON_DONE, self.ICON_ERROR):
+                    self._run_ids.remove(item_id)
                 return
 
     # ============================================================ OPTIONS
@@ -1130,15 +1133,15 @@ class TranscriptionPage(BasePage):
         comp_label.setToolTip(
             "If the zlib compression ratio of the output exceeds this threshold,\n"
             "Whisper retries with a higher temperature (hallucination prevention).\n"
-            "• 1.35 = default (good balance)\n"
+            "• 2.4 = default (normal speech stays below it)\n"
             "• Lower = more aggressive retry\n"
-            "Range: 1.0–2.0"
+            "Range: 1.0–10.0"
         )
         layout.addWidget(comp_label, row, 0)
         self._comp_spin = QDoubleSpinBox()
-        self._comp_spin.setRange(1.0, 2.0)
+        self._comp_spin.setRange(1.0, 10.0)
         self._comp_spin.setSingleStep(0.05)
-        self._comp_spin.setValue(1.35)
+        self._comp_spin.setValue(2.4)
         self._comp_spin.setToolTip(comp_label.toolTip())
         layout.addWidget(self._comp_spin, row, 1)
         row += 1
@@ -1248,7 +1251,7 @@ class TranscriptionPage(BasePage):
         self._batch_spin.setValue(1)
         self._word_ts_check.setChecked(False)
         self._cond_check.setChecked(False)
-        self._comp_spin.setValue(1.35)
+        self._comp_spin.setValue(2.4)
         self._ns_spin.setValue(0.6)
         self._lp_spin.setValue(-1.0)
         self._maxtok_spin.setValue(224)
@@ -1283,7 +1286,7 @@ class TranscriptionPage(BasePage):
         self._batch_spin.setValue(int(s.get("default_batch_size", 1)))
         self._word_ts_check.setChecked(bool(s.get("default_word_timestamps", False)))
         self._cond_check.setChecked(bool(s.get("default_condition_on_prev_tokens", False)))
-        self._comp_spin.setValue(float(s.get("default_compression_ratio_threshold", 1.35)))
+        self._comp_spin.setValue(float(s.get("default_compression_ratio_threshold", 2.4)))
         self._ns_spin.setValue(float(s.get("default_no_speech_threshold", 0.6)))
         self._lp_spin.setValue(float(s.get("default_logprob_threshold", -1.0)))
         # Clamp max_new_tokens to 224 — the old default was 400/448 which
@@ -1412,13 +1415,13 @@ class TranscriptionPage(BasePage):
             pass
 
         # Collect files from the queue.
-        files: list[str] = []
-        for i in range(self._file_list.count()):
-            it = self._file_list.item(i)
-            item_id = it.data(Qt.UserRole)
-            entry = self._items.get(item_id)
-            if entry:
-                files.append(entry[1])
+        # Finished files are skipped, unless everything is finished: then
+        # Start means "do them again" (e.g. with other options).
+        ids = [self._file_list.item(i).data(Qt.UserRole)
+               for i in range(self._file_list.count())]
+        ids = [i for i in ids if i in self._items]
+        self._run_ids = [i for i in ids if i not in self._finished_ids] or ids
+        files = [self._items[i][1] for i in self._run_ids]
 
         if not files:
             self.log("No valid files found.")
@@ -1450,7 +1453,7 @@ class TranscriptionPage(BasePage):
             # checkbox state.
             "word_timestamps": True,
             "condition_on_prev_tokens": ws.get("default_condition_on_prev_tokens", False),
-            "compression_ratio_threshold": ws.get("default_compression_ratio_threshold", 1.35),
+            "compression_ratio_threshold": ws.get("default_compression_ratio_threshold", 2.4),
             "no_speech_threshold": ws.get("default_no_speech_threshold", 0.6),
             "logprob_threshold": ws.get("default_logprob_threshold", -1.0),
             "max_new_tokens": ws.get("default_max_new_tokens", 224),
@@ -1516,9 +1519,7 @@ class TranscriptionPage(BasePage):
         )
 
         # Mark all files as "queued" in the file list.
-        for i in range(self._file_list.count()):
-            it = self._file_list.item(i)
-            item_id = it.data(Qt.UserRole)
+        for item_id in self._run_ids:
             self._set_row_status(item_id, self.ICON_QUEUED, "queued")
 
         mode_name = next(
@@ -1701,7 +1702,7 @@ class TranscriptionPage(BasePage):
             model_id=stats.get("engine", "pipeline"),
             model_name=stats.get("model_name", "Pipeline"),
             language=stats.get("language", "auto"),
-            task="transcribe",
+            task=stats.get("task", "transcribe"),
             text=text,
             segments=segments,
             duration_seconds=float(stats.get("duration_seconds", 0.0)),
@@ -1727,7 +1728,8 @@ class TranscriptionPage(BasePage):
     def _on_pipeline_file_error(self, filename: str, error: str):
         # Mark the file row as error in the file list.
         self._set_row_status_by_filename(
-            filename, self.ICON_ERROR, f"error: {error[:50]}"
+            filename, self.ICON_ERROR,
+            error if error == "cancelled" else f"error: {error[:50]}"
         )
         self.log(f"❌ {filename}: {error}")
         self._action_label.setText(f"❌ {filename}: error")
@@ -1743,11 +1745,13 @@ class TranscriptionPage(BasePage):
         self._action_label.setText(
             f"Completed — {self._done_files}/{self._total_files} file(s) processed."
         )
+        complete = self._done_files == self._total_files
+        color = "#10b981" if complete else "#f59e0b"
         self._action_label.setStyleSheet(
-            "color: #10b981; font-size: 10px; font-weight: 600;"
+            f"color: {color}; font-size: 10px; font-weight: 600;"
         )
-        self._action_progress.setValue(100)
-        self.log("▶ Transcription complete.")
+        self._action_progress.setValue(100 if complete else 0)
+        self.log("▶ Transcription finished.")
 
     @Slot(int)
     def _on_result_selected(self, index: int) -> None:

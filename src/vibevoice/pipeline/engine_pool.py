@@ -172,6 +172,7 @@ class EnginePool:
                 if status_cb:
                     status_cb(f"OK: {engine_type} loaded.")
                 self._engines[key] = engine
+                self._fallback_errors.pop(key, None)
                 logger.info("EnginePool: loaded %s (%s)", engine_type, key)
                 return engine, self._impl_name(engine, engine_type, fallback_name)
             except Exception as e:
@@ -183,10 +184,11 @@ class EnginePool:
                 self._fallback_errors[key] = (str(e), traceback.format_exc())
                 # Fall back to pass-through if available
                 if fallback_factory is not None:
+                    # Not cached: the next run tries the real engine again
+                    # (e.g. after a token was entered) and reports a failure.
                     fb = fallback_factory()
                     if hasattr(fb, "initialize"):
                         fb.initialize()
-                    self._engines[key] = fb
                     return fb, fallback_name
                 raise
 
@@ -293,13 +295,6 @@ class EnginePool:
 
         ASR has no pass-through — failure is fatal (raises).
         """
-        # Normalize mode for backwards-compat (old saved settings may have
-        # "moss_e2e" etc.).
-        if mode in ("whisper_diarization", "whisper_only", "moss_e2e"):
-            normalized_mode = "whisper_diarization"
-        else:
-            normalized_mode = mode
-
         # Cache key includes engine_id (and model_size when explicitly set)
         # so different engines / sizes don't collide. When no model_size is
         # passed (the common case — faster_whisper never sets one), the key

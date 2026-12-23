@@ -49,6 +49,7 @@ v2.0 planned improvements:
 from __future__ import annotations
 
 import logging
+import threading
 import warnings
 from collections import Counter
 from typing import Optional
@@ -81,6 +82,7 @@ class PyannoteSpeakerEngine(SpeakerEngine):
         self._min_speakers = min_speakers  # None = no lower bound
         self._max_speakers = max_speakers  # None = no upper bound
         self._pipeline = None
+        self._run_lock = threading.Lock()
         self._device = None
         self._initialized = False
 
@@ -272,10 +274,11 @@ class PyannoteSpeakerEngine(SpeakerEngine):
             if diarization_params:
                 logger.info("Pyannote: diarization params: %s", diarization_params)
 
-            diarization = self._pipeline(
-                {"waveform": waveform_tensor, "sample_rate": sample_rate},
-                **diarization_params,
-            )
+            with self._run_lock:
+                diarization = self._pipeline(
+                    {"waveform": waveform_tensor, "sample_rate": sample_rate},
+                    **diarization_params,
+                )
 
             # Log the actual return type so we can diagnose version differences
             logger.info(
@@ -532,8 +535,8 @@ class PyannoteSpeakerEngine(SpeakerEngine):
         env_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
         if env_token:
             logger.info(
-                "Pyannote token: FOUND in environment variable (len=%d, prefix=%s…)",
-                len(env_token), env_token[:4],
+                "Pyannote token: FOUND in environment variable (len=%d)",
+                len(env_token),
             )
             return env_token
         logger.info(
@@ -562,8 +565,8 @@ class PyannoteSpeakerEngine(SpeakerEngine):
                 token = raw.strip()
                 if token:
                     logger.info(
-                        "Pyannote token: FOUND in %s (len=%d, prefix=%s…)",
-                        token_file, len(token), token[:4],
+                        "Pyannote token: FOUND in %s (len=%d)",
+                        token_file, len(token),
                     )
                     return token
                 logger.warning(
@@ -583,8 +586,8 @@ class PyannoteSpeakerEngine(SpeakerEngine):
                 token = data.get("hf_token", "")
                 if token:
                     logger.info(
-                        "Pyannote token: FOUND in %s (len=%d, prefix=%s…)",
-                        settings_file, len(token), token[:4],
+                        "Pyannote token: FOUND in %s (len=%d)",
+                        settings_file, len(token),
                     )
                     return token
                 logger.info(

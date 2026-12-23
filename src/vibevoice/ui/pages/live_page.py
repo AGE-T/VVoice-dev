@@ -20,8 +20,8 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QThread, Signal, QTimer, Slot
 from PySide6.QtWidgets import (
-    QFrame, QGroupBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
-    QTextEdit, QComboBox, QProgressBar, QCheckBox,
+    QGroupBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+    QTextEdit, QComboBox, QCheckBox,
     QSpinBox, QDoubleSpinBox, QGridLayout,
 )
 
@@ -57,7 +57,7 @@ class LiveCaptureWorker(QThread):
     so the page can pause recording automatically.
     """
 
-    chunk_ready = Signal(np.ndarray)       # audio chunk ready for transcription
+    chunk_ready = Signal(np.ndarray, float)  # audio chunk, start time in the recording
     status_update = Signal(str)            # status message
     error = Signal(str)                    # error message
     auto_paused = Signal()                 # auto-pause triggered (sustained silence)
@@ -175,6 +175,10 @@ class LiveCaptureWorker(QThread):
         # A list of 1-D float32 arrays; concatenated on emit.
         buffer: list[np.ndarray] = []
         total_buffered_samples = 0
+        # Samples written to the recording so far, including silence that is
+        # never transcribed. Chunk times are taken from this, so they match
+        # the WAV file and the waveform.
+        recorded_samples = 0
 
         # ---- WAV file writer (canonical recording) ----
         # Open the WAV file for streaming write. The PCM stream is written
@@ -240,6 +244,7 @@ class LiveCaptureWorker(QThread):
             if not buffer or total_buffered_samples == 0:
                 return
             chunk = np.concatenate(buffer, axis=0).reshape(-1)
+            start_s = (recorded_samples - total_buffered_samples) / SAMPLE_RATE
             duration_s = chunk.size / SAMPLE_RATE
             nf = noise_floor if noise_floor is not None else 0.0
             # INFO-level log (not debug) so the user can see chunk emit events
@@ -252,7 +257,7 @@ class LiveCaptureWorker(QThread):
                 duration_s, reason, nf, speech_ratio * 100, chunk.size,
             )
             if chunk.size > 0:
-                self.chunk_ready.emit(chunk)
+                self.chunk_ready.emit(chunk, start_s)
             buffer = []
             total_buffered_samples = 0
             speech_samples = 0
@@ -386,9 +391,10 @@ class LiveCaptureWorker(QThread):
                 raise sd.CallbackStop
             if self._paused:
                 return
-            nonlocal buffer, total_buffered_samples
+            nonlocal buffer, total_buffered_samples, recorded_samples
             # indata is (frames, 1) float32 — flatten to 1-D.
-            samples = np.asarray(indata, dtype=np.float32).reshape(-1)
+            samples = np.array(indata, dtype=np.float32).reshape(-1)
+            recorded_samples += samples.size
             # Feed samples to the waveform model (same stream as the chunk
             # buffer — no double decode). The model extracts peak amplitudes
             # for the live waveform display. Always fed — even in listening
@@ -491,6 +497,7 @@ class LiveTranscribeWorker(QThread):
     engine_status = Signal(dict)  # which engines loaded, which fell back
     model_ready = Signal()  # emitted when ASR model is loaded and ready
     error = Signal(str)
+    load_failed = Signal(str)  # engines could not be loaded; nothing was recorded
 
     # ── Phase 2 (finalization) signals ─────────────────────────────────
     # Phase 1 = incremental ASR during recording (text_ready / segments_ready
@@ -518,21 +525,20 @@ class LiveTranscribeWorker(QThread):
         self._running = False
         self._pipeline = None
         self._asr_engine = None
-        self._total_audio_seconds = 0.0
 
         # Session Accumulator: stores the full session audio + all provisional
         # segments for Phase 2 (finalization). The audio is accumulated
         # chunk-by-chunk as ASR processes them. The segments are the
         # TranscriptSegment objects (NOT dicts — we need the objects so
         # diarize() can modify them in-place).
-        self._audio_buffer: list[np.ndarray] = []  # raw chunks for concatenation
+        self._audio_buffer: list[tuple[float, np.ndarray]] = []  # (start time, chunk)
         self._all_segments: list = []  # list[TranscriptSegment] (provisional, speaker=None)
         self._finalizing: bool = False  # Phase 2 trigger
         self._speaker_impl: str = ""  # "pyannote" or "pass-through" (from engine_status)
 
-    def add_chunk(self, audio: np.ndarray):
-        """Add an audio chunk to the transcription queue."""
-        self._queue.append(audio)
+    def add_chunk(self, audio: np.ndarray, start_time: float):
+        """Queue a chunk; `start_time` is its position in the recording."""
+        self._queue.append((start_time, audio))
 
     def stop(self):
         self._running = False
@@ -599,7 +605,7 @@ class LiveTranscribeWorker(QThread):
             engine_status["speaker"] = speaker_impl
         except Exception as e:
             logger.exception("Live engine loading failed")
-            self.error.emit(f"Engine load failed: {e}")
+            self.load_failed.emit(f"Engine load failed: {e}")
             return
 
         # If speaker fell back, include the error for the UI dialog
@@ -635,9 +641,10 @@ class LiveTranscribeWorker(QThread):
             # Keep processing while running OR while there are chunks in the
             # queue (so Stop & Save doesn't lose the last in-flight chunk).
             if self._queue:
-                chunk = self._queue.pop(0)
+                start_time, chunk = self._queue.pop(0)
                 chunk_duration = len(chunk) / SAMPLE_RATE
-                start_time = self._total_audio_seconds
+                # Kept even if the transcription of this chunk fails.
+                self._audio_buffer.append((start_time, chunk))
                 end_time = start_time + chunk_duration
 
                 self.status_update.emit(f"Transcribing ({chunk_duration:.1f}s)...")
@@ -704,7 +711,6 @@ class LiveTranscribeWorker(QThread):
                         if not seg.text:
                             continue
                         seg_dur = seg.end - seg.start
-                        seg_conf = seg.confidence if seg.confidence is not None else 0.0
                         # Drop 0-duration (degenerate) segments
                         if seg_dur <= 0.001:
                             logger.info(
@@ -713,7 +719,9 @@ class LiveTranscribeWorker(QThread):
                             )
                             continue
                         # Drop low-confidence + very-short hallucinations
-                        if seg_conf < 0.30 and seg_dur < 1.2:
+                        # (CrisperWhisper gives no confidence: keep those.)
+                        seg_conf = seg.confidence
+                        if seg_conf is not None and seg_conf < 0.30 and seg_dur < 1.2:
                             logger.info(
                                 "Live: dropped hallucinated segment at %.2fs "
                                 "(conf=%.3f, dur=%.2fs): %r",
@@ -729,7 +737,6 @@ class LiveTranscribeWorker(QThread):
                     # and diarize() modifies the segment objects IN-PLACE
                     # (adds the speaker field). We accumulate BEFORE emitting
                     # the dicts below so the original objects are preserved.
-                    self._audio_buffer.append(chunk)
                     self._all_segments.extend(segments)
 
                     # Build text from segments (no speaker labels in live mode)
@@ -764,8 +771,6 @@ class LiveTranscribeWorker(QThread):
                     else:
                         self.status_update.emit("(no speech)")
 
-                    self._total_audio_seconds = end_time
-
                 except Exception as e:
                     self.error.emit(f"Transcription error: {e}")
             else:
@@ -779,14 +784,8 @@ class LiveTranscribeWorker(QThread):
         if self._finalizing:
             self._run_finalization()
 
-        # Cleanup — unload all engines to free GPU memory
-        if hasattr(self, '_pipeline') and self._pipeline:
-            for engine in [self._pipeline.vad, self._pipeline.asr,
-                           self._pipeline.alignment, self._pipeline.speaker]:
-                try:
-                    engine.unload()
-                except Exception:
-                    pass
+        # The engines stay loaded: they belong to the EnginePool, and a file
+        # transcription may be using them right now.
         # Free the Session Accumulator (audio buffer can be large for long
         # sessions — e.g. 10min @ 16kHz = ~38MB float32). _all_segments is
         # kept cleared too so a stale worker doesn't leak references.
@@ -816,7 +815,7 @@ class LiveTranscribeWorker(QThread):
                 return
 
             # 1. Concatenate all audio chunks into the full session audio
-            full_audio = np.concatenate(self._audio_buffer, axis=0).reshape(-1)
+            full_audio = self._assemble_audio(self._audio_buffer)
             total_duration = len(full_audio) / SAMPLE_RATE
             self.status_update.emit(
                 f"🔊 Running speaker diarization on {total_duration:.1f}s of audio…"
@@ -886,6 +885,16 @@ class LiveTranscribeWorker(QThread):
             # Free the audio buffer (can be large for long sessions)
             self._audio_buffer = []
             # Keep _all_segments for any potential retry (cleared on worker exit)
+
+    @staticmethod
+    def _assemble_audio(chunks: list) -> np.ndarray:
+        """Put the chunks at their real positions, with silence in between."""
+        total = max(round(t * SAMPLE_RATE) + len(c) for t, c in chunks)
+        audio = np.zeros(total, dtype=np.float32)
+        for t, c in chunks:
+            i = round(t * SAMPLE_RATE)
+            audio[i:i + len(c)] = c
+        return audio
 
     def _segments_to_dicts(self) -> list:
         """Convert the accumulated TranscriptSegment objects to dicts for emission.
@@ -1519,9 +1528,41 @@ class LivePage(BasePage):
 
     # ============================================================ ACTIONS
     @Slot()
+    @staticmethod
+    def _recording_dir(save_audio: bool, custom_dir: str) -> str:
+        """Kept recordings go to the chosen folder or Music, never to Temp:
+        Windows empties that."""
+        import os
+        import tempfile
+        from PySide6.QtCore import QStandardPaths
+        if not save_audio:
+            return os.path.join(tempfile.gettempdir(), "vibevoice_live")
+        if custom_dir and os.path.isdir(custom_dir):
+            return custom_dir
+        music = QStandardPaths.writableLocation(QStandardPaths.MusicLocation)
+        return os.path.join(music or os.path.expanduser("~"), "VibeVoice Studio")
+
+    @Slot(str)
+    def _on_load_failed(self, error: str) -> None:
+        """The engines did not load: go back to the idle state."""
+        self._is_recording = False
+        self._elapsed_timer.stop()
+        self._processing_indicator.stop()
+        if self._waveform_widget is not None:
+            self._waveform_widget.stop_live()
+        self._start_btn.setEnabled(True)
+        self._pause_btn.setEnabled(False)
+        self._stop_btn.setEnabled(False)
+        self._on_error(error)
+
     def _on_start(self):
-        if self._is_recording:
+        if self._is_recording or getattr(self, "_stopping", False):
             return
+        if self._transcribe_worker is not None and self._transcribe_worker.isRunning():
+            self.log("The previous recording is still being processed.")
+            return
+        # A new recording starts empty; the last one is in the History.
+        self._on_clear()
 
         lang = self._lang_combo.currentData() or "auto"
 
@@ -1557,14 +1598,10 @@ class LivePage(BasePage):
         # write to a temp file (needed for Phase 2 Pyannote on the full audio)
         # but we DON'T persist it — it's deleted after the session.
         # If "live_audio_save_location" is set, we save there instead of temp.
-        import tempfile
         import os
         save_audio = bool(self.ctx.settings.get("live_save_audio", True))
         custom_dir = str(self.ctx.settings.get("live_audio_save_location", "") or "").strip()
-        if custom_dir and os.path.isdir(custom_dir):
-            wav_dir = custom_dir
-        else:
-            wav_dir = os.path.join(tempfile.gettempdir(), "vibevoice_live")
+        wav_dir = self._recording_dir(save_audio, custom_dir)
         os.makedirs(wav_dir, exist_ok=True)
         wav_path = os.path.join(wav_dir, f"live_{int(time.time())}.wav")
         self._wav_output_path = wav_path
@@ -1580,6 +1617,8 @@ class LivePage(BasePage):
             # audio at 30fps. The waveform will be empty until the capture
             # worker starts feeding samples (after model_ready fires).
             self._waveform_widget.start_live()
+            self._waveform_widget.setVisible(
+                bool(self.ctx.settings.get("live_show_waveform", True)))
 
         # Start transcribe worker first (loads model)
         # Forward the selected ASR engine_id (from the microphone controls
@@ -1631,11 +1670,9 @@ class LivePage(BasePage):
         self._transcribe_worker.finalization_started.connect(self._on_finalization_started)
         self._transcribe_worker.segments_final.connect(self._on_segments_final)
         self._transcribe_worker.finalization_done.connect(self._on_finalization_done)
-        # CRITICAL: connect finished → deleteLater to prevent "QThread: Destroyed
-        # while thread is still running" crash. Without this, the QThread object
-        # can be garbage-collected while the thread is still executing run()
-        # (e.g. during the engine cleanup section after finalization).
-        self._transcribe_worker.finished.connect(self._transcribe_worker.deleteLater)
+        self._transcribe_worker.load_failed.connect(self._on_load_failed)
+        # No deleteLater here: _on_stop still talks to the worker after it has
+        # finished. It is freed when the next recording replaces it.
         self._transcribe_worker.start()
 
         # Start capture worker — will be started when model_ready signal fires
@@ -1724,14 +1761,23 @@ class LivePage(BasePage):
              are delivered so self._segments is REPLACED with the final
              speaker-attributed segments before we save to history
         """
-        from PySide6.QtWidgets import QApplication
 
         # Guard against double-stop (user double-clicks Stop button)
         if getattr(self, "_stopping", False):
             return
         self._stopping = True
+        try:
+            self._stop_and_save()
+        finally:
+            self._stopping = False
+
+    def _stop_and_save(self):
+        from PySide6.QtWidgets import QApplication
 
         self._is_recording = False
+        self._stop_btn.setEnabled(False)
+        self._pause_btn.setEnabled(False)
+        recorded_s = time.time() - self._start_time
         # Reset Phase 2 flag — clean state for this session's finalization.
         self._finalization_complete = False
         self._status_label.setText("⏹️ Stopping — flushing remaining audio…")
@@ -1770,21 +1816,20 @@ class LivePage(BasePage):
         # delivered DURING the wait — replacing self._segments with the
         # final speaker-attributed segments before we save to history below.
         #
-        # 120s deadline is generous but finite: Pyannote on a 10-min recording
-        # can take 30-60s. If it times out, we terminate with a warning (the
-        # provisional Phase 1 segments — speaker=None — are still saved).
+        # If the deadline passes, the provisional segments (speaker=None) are
+        # saved. The thread is left to finish: terminate() can freeze Python.
         if self._transcribe_worker:
             self._transcribe_worker.finalize()  # trigger Phase 2
             self._transcribe_worker.stop()      # signal main loop to exit
-            transcribe_deadline = time.time() + 120.0  # 120s cap (Pyannote can take 30-60s)
+            # The rest of the queue and the diarization of a long recording
+            # take a while; 120 s used to cut them off.
+            transcribe_deadline = time.time() + 300.0 + 2 * recorded_s
             while self._transcribe_worker.isRunning() and time.time() < transcribe_deadline:
                 self._transcribe_worker.wait(50)
                 QApplication.processEvents()  # deliver finalization_started / segments_final
             if self._transcribe_worker.isRunning():
-                self.log("⚠️ Transcribe worker didn't finish in 120s — terminating. "
-                         "Some audio may be lost.")
-                self._transcribe_worker.terminate()
-                self._transcribe_worker.wait(2000)
+                self.log("⚠️ Speaker detection is taking too long — "
+                         "saving the text without speakers.")
         # Final event flush
         QApplication.processEvents()
 
@@ -1867,14 +1912,14 @@ class LivePage(BasePage):
                 id=str(uuid.uuid4()),
                 timestamp=time.time(),
                 filename="live_session",
-                file_path="",
+                file_path=self._wav_output_path if self._save_audio_after_stop else "",
                 model_id="pipeline-whisper-live",
                 model_name="Pipeline (Whisper) — Live",
                 language=self._lang_combo.currentData() or "auto",
                 task="transcribe",
                 text=self._full_text,
                 segments=self._segments,
-                duration_seconds=time.time() - self._start_time,
+                duration_seconds=recorded_s,
                 processing_seconds=time.time() - self._start_time,
                 chars=len(self._full_text),
                 engine="pipeline-live",
@@ -1883,9 +1928,17 @@ class LivePage(BasePage):
             self.ctx.history_store.add(entry)
             self.ctx.set_last_transcript(self._full_text, self._segments, "live_session")
             self.log("💾 Live session saved to history.")
+        if not self._save_audio_after_stop:
+            self._discard_recording()
 
-        # Reset the stopping flag — ready for the next recording
-        self._stopping = False
+    def _discard_recording(self) -> None:
+        """Delete the WAV file: saving the audio is switched off."""
+        import os
+        self._play_btn.setEnabled(False)
+        try:
+            os.remove(self._wav_output_path)
+        except OSError as e:
+            self.log(f"Could not delete the temporary recording: {e}")
 
     @Slot()
     def _on_play_clicked(self) -> None:
@@ -1916,11 +1969,11 @@ class LivePage(BasePage):
         self._full_text = ""
         self._char_count_label.setText("0 chars")
 
-    @Slot(np.ndarray)
-    def _on_chunk_ready(self, chunk: np.ndarray):
+    @Slot(np.ndarray, float)
+    def _on_chunk_ready(self, chunk: np.ndarray, start_time: float):
         """Audio chunk ready from capture worker → send to transcribe worker."""
         if self._transcribe_worker and self._transcribe_worker.isRunning():
-            self._transcribe_worker.add_chunk(chunk)
+            self._transcribe_worker.add_chunk(chunk, start_time)
 
     @Slot(str, float, float)
     def _on_text_ready(self, text: str, start: float, end: float):
@@ -1948,6 +2001,7 @@ class LivePage(BasePage):
             "end": end,
             "text": text,
             "speaker": None,
+            "placeholder": True,
         })
         self._full_text = self._transcript_edit.toPlainText()
         self._char_count_label.setText(f"{len(self._full_text)} chars")
@@ -1966,7 +2020,7 @@ class LivePage(BasePage):
 
         # Remove the placeholder segment(s) that _on_text_ready just added
         # (they have start time == this chunk's start time)
-        self._segments = [s for s in self._segments if s["start"] != start]
+        self._segments = [s for s in self._segments if not s.get("placeholder")]
 
         # Add the structured segments (with real timestamps + speakers)
         self._segments.extend(segments)
@@ -2069,7 +2123,6 @@ class LivePage(BasePage):
         mode, speaker rename happens in the Transcription page's Results panel,
         not here). Segments are color-coded by speaker using HTML.
         """
-        from PySide6.QtGui import QTextCursor as _QTC
 
         # Speaker color palette (same as Transcription page)
         SPEAKER_COLORS = ["#10b981", "#f59e0b", "#ec4899", "#06b6d4", "#a78bfa", "#84cc16"]
@@ -2118,7 +2171,6 @@ class LivePage(BasePage):
         session start) — same pattern as TranscriptionPage. If the worker
         captured the actual error, it is shown in the dialog.
         """
-        from PySide6.QtWidgets import QMessageBox
 
         parts = []
         speaker_error = status.get("speaker_error")
@@ -2222,56 +2274,9 @@ class LivePage(BasePage):
     def refresh(self):
         pass
 
-    # ------------------------------------------------------------------
-    # Page lifecycle - stop workers when the page is hidden or closed.
-    # This prevents the "QThread: Destroyed while thread is still running"
-    # warning that happens when the user switches to another page while
-    # live recording is active.
-    # ------------------------------------------------------------------
-    def hideEvent(self, event):
-        """Called when the page is switched away from. Stop any active recording."""
+    # Recording goes on when the window is minimised or another page is shown.
+    # MainWindow.closeEvent calls shutdown() when the application closes.
+    def shutdown(self) -> None:
+        """Finish and save a running recording before the application exits."""
         if self._is_recording:
-            self.log("Stopping live recording (page switched)...")
             self._on_stop()
-        # Also ensure workers are fully stopped even if not recording
-        # (the transcribe worker may still be processing the last chunk)
-        self._ensure_workers_stopped()
-        super().hideEvent(event)
-
-    def closeEvent(self, event):
-        """Called when the page widget is closed. Stop all workers."""
-        self._ensure_workers_stopped()
-        super().closeEvent(event)
-
-    def _ensure_workers_stopped(self):
-        """Force-stop both workers and wait for them to finish.
-
-        This is called on page hide/close to prevent the QThread destroyed
-        warning. We use a short timeout (2s for capture, 5s for transcribe)
-        so the UI doesn't freeze if a worker is stuck.
-        """
-        try:
-            if self._capture_worker is not None and self._capture_worker.isRunning():
-                try:
-                    self._capture_worker.stop()
-                except Exception:
-                    pass
-                self._capture_worker.wait(2000)
-                if self._capture_worker.isRunning():
-                    self._capture_worker.terminate()
-                    self._capture_worker.wait(1000)
-        except Exception:
-            pass
-
-        try:
-            if self._transcribe_worker is not None and self._transcribe_worker.isRunning():
-                try:
-                    self._transcribe_worker.stop()
-                except Exception:
-                    pass
-                self._transcribe_worker.wait(5000)
-                if self._transcribe_worker.isRunning():
-                    self._transcribe_worker.terminate()
-                    self._transcribe_worker.wait(1000)
-        except Exception:
-            pass

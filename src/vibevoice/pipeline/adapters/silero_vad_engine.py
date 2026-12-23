@@ -101,7 +101,7 @@ class SileroVadEngine(VadEngine):
             raise EngineLoadError(f"Failed to load Silero VAD: {e}")
 
     def unload(self) -> None:
-        import gc, torch
+        import gc
         self._model = None
         self._utils = None
         gc.collect()

@@ -1,0 +1,200 @@
+import sys
+import time
+from types import ModuleType, SimpleNamespace as NS
+
+import numpy as np
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QMessageBox
+
+from vibevoice.pipeline.types import TranscriptSegment
+from vibevoice.ui.pages import live_page as lp
+
+
+def test_every_page_opens(window):
+    for key, page in window._pages.items():
+        window._navigate(key)
+        page.refresh()
+        assert window.stack.currentWidget() is page
+
+
+# ---- Live: capture --------------------------------------------------------
+def capture(monkeypatch, blocks, **kwargs):
+    """Run the capture worker on `blocks`; returns [(chunk, start time)]."""
+    class Stream:
+        def __init__(self, callback, **_): self.cb = callback
+        def __enter__(self):
+            for b in blocks:
+                self.cb(b.reshape(-1, 1), len(b), None, None)
+            worker.stop()
+        def __exit__(self, *_): pass
+    sd = ModuleType("sounddevice")
+    sd.InputStream, sd.sleep, sd.CallbackStop = Stream, lambda ms: None, RuntimeError
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    worker, out = lp.LiveCaptureWorker(**kwargs), []
+    worker.chunk_ready.connect(lambda c, t: out.append((c, t)), Qt.DirectConnection)
+    worker.run()
+    return out
+
+
+def test_chunk_times_match_the_recording(qapp, monkeypatch):
+    blip, talk = np.full(1024, .3, np.float32), np.full(16000, .3, np.float32)
+    quiet = np.zeros(16000, np.float32)
+    signal = np.concatenate([blip, quiet, quiet, quiet, talk, quiet, quiet, talk, quiet])
+    blocks = [signal[i:i + 1024] for i in range(0, len(signal), 1024)]
+    out = capture(monkeypatch, blocks)
+    assert len(out) == 2                       # the blip is discarded ...
+    for chunk, start in out:                   # ... without shifting the rest
+        i = round(start * 16000)
+        assert np.array_equal(chunk, signal[i:i + len(chunk)])
+
+
+def test_audio_for_diarization_keeps_the_gaps():
+    a = lp.LiveTranscribeWorker._assemble_audio([(0.0, np.ones(16000)), (3.0, np.ones(8000))])
+    assert len(a) == 56000 and a[:16000].all() and not a[16000:48000].any() and a[48000:].all()
+
+
+# ---- Live: transcription --------------------------------------------------
+@pytest.fixture
+def engines(monkeypatch):
+    from vibevoice.pipeline.engine_pool import engine_pool
+    unloaded = []
+
+    class Engine:
+        def unload(self): unloaded.append(self)
+        def transcribe(self, audio, sr, options, cancel):
+            return [TranscriptSegment("Igen.", 0.0, 0.5)]   # no confidence
+        def diarize(self, segments, audio, sr, cancel):
+            for s in segments: s.speaker = "Speaker 1"
+    e = Engine()
+    for name, impl in (("vad", "silero"), ("asr", "x"), ("alignment", "x"), ("speaker", "pyannote")):
+        monkeypatch.setattr(engine_pool, f"get_{name}", lambda *a, _i=impl, **k: (e, _i))
+    return unloaded
+
+
+def test_live_worker(qapp, engines):
+    w, final = lp.LiveTranscribeWorker(), []
+    w.segments_final.connect(final.extend)
+    w.add_chunk(np.zeros(16000, np.float32), 7.0)
+    w.finalize()
+    w.model_ready.connect(w.stop, Qt.DirectConnection)
+    w.run()
+    assert [(s["text"], s["start"], s["speaker"]) for s in final] == [("Igen.", 7.0, "Speaker 1")]
+    assert engines == []                       # the shared engines stay loaded
+
+
+@pytest.fixture
+def live(window, monkeypatch, tmp_path):
+    page = window._pages["live"]
+    monkeypatch.setattr(page, "_recording_dir", lambda *a: str(tmp_path))
+    monkeypatch.setattr(lp.LiveCaptureWorker, "run", lambda self: open(self._wav_output_path, "wb").close())
+    return page
+
+
+def pump(qapp, until, seconds=5):
+    end = time.time() + seconds
+    while not until() and time.time() < end:
+        qapp.processEvents()
+        time.sleep(.01)
+    assert until()
+
+
+def record(qapp, live):
+    live._on_start()
+    pump(qapp, lambda: live._capture_worker.isFinished())
+    live._transcribe_worker.add_chunk(np.zeros(16000, np.float32), 0.0)
+
+
+def test_minimising_or_changing_page_keeps_recording(qapp, window, live, engines):
+    window.show()
+    window._navigate("live")
+    record(qapp, live)
+    window.showMinimized(); qapp.processEvents()
+    window.showNormal(); window._navigate("history"); qapp.processEvents()
+    assert live._is_recording
+    live._on_stop()
+    saved = window._pages["history"].ctx.history_store.get_all()[0]
+    assert saved.text == "Igen." and saved.segments[0]["speaker"] == "Speaker 1"
+    assert saved.file_path.endswith(".wav")
+
+
+def test_audio_is_deleted_when_saving_is_off(qapp, live, engines, tmp_path, monkeypatch):
+    live.ctx.settings.set("live_save_audio", False)
+    try:
+        record(qapp, live)
+        live._on_stop()
+    finally:
+        live.ctx.settings.set("live_save_audio", True)
+    assert list(tmp_path.glob("*.wav")) == []
+
+
+def test_recordings_are_not_kept_in_temp(tmp_path):
+    import tempfile
+    assert not lp.LivePage._recording_dir(True, "").startswith(tempfile.gettempdir())
+    assert lp.LivePage._recording_dir(True, str(tmp_path)) == str(tmp_path)
+
+
+def test_failed_load_returns_to_idle(qapp, live, monkeypatch):
+    from vibevoice.pipeline.engine_pool import engine_pool
+    def fail(*a, **k): raise RuntimeError("no model")
+    monkeypatch.setattr(engine_pool, "get_vad", fail)
+    for _ in range(2):                         # and it can be started again
+        live._on_start()
+        pump(qapp, lambda: not live._is_recording)
+        assert live._start_btn.isEnabled() and not live._stop_btn.isEnabled()
+        live._transcribe_worker.wait(1000)
+
+
+def test_closing_saves_the_recording(qapp, window, live, engines, monkeypatch):
+    before = len(live.ctx.history_store.get_all())
+    window.show()
+    record(qapp, live)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.No)
+    assert not window.close() and live._is_recording
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    assert window.close()
+    assert len(live.ctx.history_store.get_all()) == before + 1
+
+
+# ---- Files ----------------------------------------------------------------
+def test_finished_files_are_not_transcribed_again(window, monkeypatch, tmp_path):
+    from vibevoice.ui.pages import transcription_page as tp
+    page, runs = window._pages["transcription"], []
+    monkeypatch.setattr(tp.PipelineWorker, "start", lambda self: runs.append(self._files))
+    a, b = tmp_path / "a" / "x.mp3", tmp_path / "b" / "x.mp3"    # same name
+    for f in (a, b):
+        f.parent.mkdir(); f.write_bytes(b"")
+    page._add_files([str(a), str(b)])
+    page._on_start_clicked()
+    page._on_pipeline_file_done("x.mp3", "t", [], {})
+    page._on_pipeline_file_error("x.mp3", "cancelled")
+    page._on_pipeline_all_done()
+    assert page.ICON_DONE in page._file_list.item(0).text()
+    assert "cancelled" in page._file_list.item(1).text()
+    page._on_start_clicked()                   # only the unfinished one
+    page._on_pipeline_file_done("x.mp3", "t", [], {})
+    page._on_start_clicked()                   # all finished: do all again
+    assert runs == [[str(a), str(b)], [str(b)], [str(a), str(b)]]
+
+
+def test_speaker_limits_do_not_linger(qapp, monkeypatch):
+    from vibevoice.ui.pages import pipeline_worker as pw
+    speaker = NS(_min_speakers=None, _max_speakers=None)
+    for name in ("vad", "asr", "alignment"):
+        monkeypatch.setattr(pw.engine_pool, f"get_{name}", lambda *a, **k: (None, "x"))
+    monkeypatch.setattr(pw.engine_pool, "get_speaker", lambda *a: (speaker, "pyannote"))
+    pw.PipelineWorker([], min_speakers=2, max_speakers=3).run()
+    assert (speaker._min_speakers, speaker._max_speakers) == (2, 3)
+    pw.PipelineWorker([]).run()
+    assert (speaker._min_speakers, speaker._max_speakers) == (None, None)
+
+
+def test_clearing_the_model_folder_restores_the_default(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QLineEdit
+    from vibevoice.downloaders import huggingface_downloader as hd
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
+    page, default = window._pages["settings"], hd.get_models_dir()
+    page._apply_models_dir(QLineEdit(str(tmp_path)))
+    assert hd.get_models_dir() == tmp_path
+    page._apply_models_dir(QLineEdit(""))
+    assert hd.get_models_dir() == default

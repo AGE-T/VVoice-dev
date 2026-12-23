@@ -12,9 +12,9 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, QRect, Signal, QUrl
+from PySide6.QtCore import Qt, QTimer, Signal, QUrl
 from PySide6.QtGui import QPainter, QColor, QPen
-from PySide6.QtWidgets import QWidget, QPushButton, QHBoxLayout
+from PySide6.QtWidgets import QWidget
 
 from .waveform import WaveformModel
 from .waveform_renderer import WaveformRenderer

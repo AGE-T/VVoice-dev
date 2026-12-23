@@ -153,14 +153,10 @@ class PipelineWorker(QThread):
             # This helps when auto-detect misses speakers (e.g. 3 detected as 2).
             # The engine instance is cached by EnginePool, so we set bounds
             # before each run - they persist until changed.
-            if speaker_impl == "pyannote" and (self._min_speakers or self._max_speakers):
-                if hasattr(speaker, "_min_speakers"):
-                    speaker._min_speakers = self._min_speakers
-                    speaker._max_speakers = self._max_speakers
-                    logger.info(
-                        "Speaker bounds set: min=%s, max=%s",
-                        self._min_speakers, self._max_speakers,
-                    )
+            # Always set, so that bounds from an earlier run do not linger.
+            if speaker_impl == "pyannote":
+                speaker._min_speakers = self._min_speakers
+                speaker._max_speakers = self._max_speakers
 
             # If the speaker engine fell back, include the real error + traceback
             # so the UI dialog can show the actual cause.
@@ -190,8 +186,7 @@ class PipelineWorker(QThread):
 
             self._pipeline = Pipeline(vad, asr, alignment, speaker)
 
-            total = len(self._files)
-            for i, filepath in enumerate(self._files):
+            for filepath in self._files:
                 if self._cancelled:
                     break
 
@@ -220,7 +215,7 @@ class PipelineWorker(QThread):
                         batch_size=adv.get("batch_size", 1),
                         word_timestamps=adv.get("word_timestamps", True),
                         condition_on_prev_tokens=adv.get("condition_on_prev_tokens", False),
-                        compression_ratio_threshold=adv.get("compression_ratio_threshold", 1.35),
+                        compression_ratio_threshold=adv.get("compression_ratio_threshold", 2.4),
                         no_speech_threshold=adv.get("no_speech_threshold", 0.6),
                         logprob_threshold=adv.get("logprob_threshold", -1.0),
                         max_new_tokens=adv.get("max_new_tokens", 224),
@@ -275,6 +270,7 @@ class PipelineWorker(QThread):
                         "model_name": meta.engine_name,
                         "engine": meta.engine_name,
                         "mode": self._mode,
+                        "task": options.task,
                         "language": meta.language or "auto",
                         "chars": transcript.char_count,
                         "words": transcript.word_count,
@@ -293,6 +289,9 @@ class PipelineWorker(QThread):
                     )
 
                 except Exception as e:
+                    if self._cancelled:
+                        self.file_error.emit(filename, "cancelled")
+                        break
                     logger.exception("Pipeline file error: %s", filename)
                     self.file_error.emit(filename, str(e))
 

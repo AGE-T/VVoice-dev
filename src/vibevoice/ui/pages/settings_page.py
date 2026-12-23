@@ -25,16 +25,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import Qt, QTimer, QThread, Signal, Slot
+from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QScrollArea, QFrame, QGroupBox, QComboBox, QCheckBox, QLineEdit,
-    QSpinBox, QDoubleSpinBox, QFileDialog, QMessageBox, QSizePolicy,
-    QSpacerItem,
+    QSpinBox, QDoubleSpinBox, QFileDialog, QMessageBox,
 )
 
 from .base_page import BasePage
-from ...asr.models import get_all_models, get_model_meta
+from ...asr.models import get_all_models
 from ...utils.ffmpeg import find_ffmpeg, is_ffmpeg_available
 from ...downloaders.huggingface_downloader import get_models_dir, set_models_dir
 
@@ -477,7 +476,7 @@ class SettingsPage(BasePage):
         v.addLayout(self._build_path_row(
             key="live_audio_save_location",
             label="Audio Save Location",
-            hint="Where live recording WAV files are saved. Leave empty for temp directory.",
+            hint="Where live recording WAV files are saved. Empty: Music\\VibeVoice Studio.",
             pick_dir=True,
         ))
 
@@ -871,7 +870,7 @@ class SettingsPage(BasePage):
         self._batch_spin.setValue(int(s.get("default_batch_size", 1) or 1))
         self._max_tokens_spin.setValue(min(int(s.get("default_max_new_tokens", 448) or 448), 224))
 
-        self._comp_ratio_spin.setValue(float(s.get("default_compression_ratio_threshold", 1.35) or 1.35))
+        self._comp_ratio_spin.setValue(float(s.get("default_compression_ratio_threshold", 2.4) or 2.4))
         self._no_speech_spin.setValue(float(s.get("default_no_speech_threshold", 0.6) or 0.6))
         self._logprob_spin.setValue(float(s.get("default_logprob_threshold", -1.0) or -1.0))
 
@@ -929,7 +928,7 @@ class SettingsPage(BasePage):
             os.environ["HF_TOKEN"] = token
             os.environ["HUGGING_FACE_HUB_TOKEN"] = token
             if token:
-                self.log("✓ HuggingFace token saved. Diarization will work after restart.")
+                self.log("✓ HuggingFace token saved. It is used from the next transcription.")
             else:
                 self.log("HuggingFace token cleared.")
         except Exception as exc:
@@ -1053,6 +1052,7 @@ class SettingsPage(BasePage):
     # ----- model cache helpers ---------------------------------------------
     def _open_models_dir(self, edit: QLineEdit) -> None:
         """Open the model cache directory in the OS file manager."""
+        import os
         import subprocess
         import sys as _sys
         custom = edit.text().strip()
@@ -1089,10 +1089,8 @@ class SettingsPage(BasePage):
                     f"for running model loads to pick up the new path.",
                 )
             else:
-                # Clearing the custom path reverts to default.
-                # We don't have an unset_models_dir; setting empty would
-                # make get_models_dir() treat empty as truthy. Re-set with
-                # the default location so behaviour is consistent.
+                set_models_dir("")  # empty = the default location
+                self.ctx.settings.set("model_cache_location", "")
                 default_dir = str(get_models_dir())
                 self.log("Model cache location reverted to default.")
                 QMessageBox.information(

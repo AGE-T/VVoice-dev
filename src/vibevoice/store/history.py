@@ -2,10 +2,14 @@
 VibeVoice Studio — Transcription History Store
 """
 from __future__ import annotations
-import json, os, time, uuid
+import logging, os, time, uuid
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Optional
+
+from .json_file import load_json, save_json
+
+logger = logging.getLogger(__name__)
 
 _CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "VibeVoiceStudio"
 _HISTORY_FILE = _CONFIG_DIR / "history.json"
@@ -52,20 +56,14 @@ class HistoryStore:
         self._load()
 
     def _load(self) -> None:
-        try:
-            if _HISTORY_FILE.exists():
-                data = json.loads(_HISTORY_FILE.read_text(encoding="utf-8"))
-                self._entries = [HistoryEntry.from_dict(e) for e in data]
-        except Exception:
-            self._entries = []
+        data = load_json(_HISTORY_FILE, [])
+        self._entries = [HistoryEntry.from_dict(e) for e in data]
 
     def _save(self) -> None:
         try:
-            _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            data = [e.to_dict() for e in self._entries]
-            _HISTORY_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            pass
+            save_json(_HISTORY_FILE, [e.to_dict() for e in self._entries], indent=None)
+        except OSError:
+            logger.exception("Could not save the history")
 
     def add(self, entry: HistoryEntry) -> None:
         if not entry.id:

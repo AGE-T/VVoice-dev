@@ -2,9 +2,13 @@
 VibeVoice Studio — Application Settings Store
 """
 from __future__ import annotations
-import json, os
+import logging, os
 from pathlib import Path
 from typing import Any
+
+from .json_file import load_json, save_json
+
+logger = logging.getLogger(__name__)
 
 _CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "VibeVoiceStudio"
 _SETTINGS_FILE = _CONFIG_DIR / "app_settings.json"
@@ -19,7 +23,7 @@ _DEFAULTS: dict[str, Any] = {
     "default_temperature": "0.0,0.2,0.4,0.6,0.8,1.0",
     "default_chunk_length_s": 30, "default_batch_size": 1,
     "default_word_timestamps": False, "default_condition_on_prev_tokens": False,
-    "default_compression_ratio_threshold": 1.35,
+    "default_compression_ratio_threshold": 2.4,
     "default_no_speech_threshold": 0.6, "default_logprob_threshold": -1.0,
     # 224 — the safe max. Whisper's hard limit is 448 total (prompt + generated).
     # The prompt typically uses 30-150 tokens, so 224 leaves enough room.
@@ -42,19 +46,17 @@ class SettingsStore:
         self._load()
 
     def _load(self) -> None:
-        try:
-            if _SETTINGS_FILE.exists():
-                data = json.loads(_SETTINGS_FILE.read_text(encoding="utf-8"))
-                self._data.update(data)
-        except Exception:
-            pass
+        self._data.update(load_json(_SETTINGS_FILE, {}))
+        # 1.35 was the old default. Normal speech exceeds it, so Whisper redid
+        # about half of the segments with random sampling.
+        if self._data.get("default_compression_ratio_threshold") == 1.35:
+            self._data["default_compression_ratio_threshold"] = 2.4
 
     def _save(self) -> None:
         try:
-            _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            _SETTINGS_FILE.write_text(json.dumps(self._data, indent=2, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            pass
+            save_json(_SETTINGS_FILE, self._data)
+        except OSError:
+            logger.exception("Could not save the settings")
 
     def get(self, key: str, default: Any = None) -> Any:
         return self._data.get(key, default if default is not None else _DEFAULTS.get(key))

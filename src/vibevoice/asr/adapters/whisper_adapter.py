@@ -14,7 +14,6 @@ POLICY: get_device() NEVER returns "cpu" — models run on GPU or the app fails.
 """
 from __future__ import annotations
 import asyncio
-from typing import Callable, Optional
 
 from ..types import (
     AsrAdapter, AsrAdapterState, AsrLoadStage, AsrModelMeta,
@@ -114,7 +113,7 @@ class WhisperAdapter(AsrAdapter):
         return await asyncio.to_thread(self._transcribe_sync, audio_path, options)
 
     def _transcribe_sync(self, audio_path: str, options: AsrTranscribeOptions) -> AsrTranscribeResult:
-        import librosa, torch  # type: ignore
+        import librosa  # type: ignore
 
         audio, sr = librosa.load(audio_path, sr=16000)
 

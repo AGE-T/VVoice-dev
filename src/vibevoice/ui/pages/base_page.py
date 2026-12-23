@@ -4,7 +4,7 @@ VibeVoice Studio — Base Page
 All pages inherit from BasePage. Refined header matching the web preview UI.
 """
 from __future__ import annotations
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel, QFrame, QHBoxLayout
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel, QFrame
 
 
 class BasePage(QWidget):

@@ -34,7 +34,7 @@ from ...pipeline_types_bridge import (
     TranscriptSegment, AsrOptions, EngineInfo, CancelToken, EngineCapabilities,
 )
 from ....pipeline.engines import (
-    AsrEngine, EngineLoadError, EngineRuntimeError, UnsupportedLanguageError,
+    AsrEngine, EngineLoadError, EngineRuntimeError,
 )
 
 logger = logging.getLogger(__name__)
@@ -199,426 +199,124 @@ class FasterWhisperAsrEngine(AsrEngine):
             audio = audio.flatten()
 
         try:
-            # Build transcription kwargs from AsrOptions (M2 advanced options
-            # wired from the UI → PipelineWorker → here).
-            #
-            # For short chunks (live mode, ~10s), disable VAD filter — the VAD
-            # is too aggressive on short audio and cuts speech. For full audio
-            # (batch mode), VAD filter helps skip silence. VAD filter state is
-            # AUTO (no UI toggle) — `not is_short_chunk` is the heuristic.
-            #
-            # All other advanced options come directly from AsrOptions so the
-            # user's choices in the "Whisper Advanced Options" panel actually
-            # affect transcription.
-            audio_duration = len(audio) / 16000
-            is_short_chunk = audio_duration < 20.0
-
-            # ── Memory-safe chunking for long audio ──────────────────────
-            # faster-whisper loads the entire audio into memory and computes
-            # the STFT in one pass. For long recordings (>30 min), this can
-            # require >1.5GB of RAM for the FFT array alone, causing
-            # numpy._core._exceptions._ArrayMemoryError.
-            #
-            # Solution: if the audio is longer than a threshold (30 min),
-            # split it into 30-min chunks, transcribe each separately, and
-            # concatenate the segments. The timestamps are adjusted to be
-            # absolute (relative to the full recording).
-            MAX_CHUNK_DURATION_S = 1800  # 30 minutes — safe for 16GB RAM
-            if audio_duration > MAX_CHUNK_DURATION_S:
-                logger.info(
-                    "faster-whisper: long audio (%.1fs) — chunking into %ds segments",
-                    audio_duration, MAX_CHUNK_DURATION_S,
-                )
-                return self._transcribe_chunked(
-                    audio, sample_rate, options, cancel,
-                    MAX_CHUNK_DURATION_S, is_short_chunk,
-                )
-
-            # Parse temperature ladder: "0.0,0.2,0.4,0.6,0.8,1.0" → tuple of floats.
-            # Empty string → faster-whisper default (0.0).
-            temp_str = (options.temperature or "").strip()
-            if temp_str:
-                try:
-                    temperature: tuple = tuple(
-                        float(p.strip())
-                        for p in temp_str.split(",")
-                        if p.strip() != ""
-                    )
-                    if not temperature:
-                        temperature = (0.0,)
-                except ValueError:
-                    # Bad input — fall back to safer default ladder.
-                    logger.warning(
-                        "faster-whisper: could not parse temperature=%r, "
-                        "falling back to (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)",
-                        temp_str,
-                    )
-                    temperature = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
-            else:
-                temperature = (0.0,)
-
-            transcribe_kwargs: dict = {
-                # User-controlled advanced options (M2).
-                #
-                # IMPORTANT: faster-whisper's parameter names AND availability
-                # vary across versions. For example:
-                #   - condition_on_previous_tokens: present in recent versions
-                #     (default "auto"), ABSENT in older versions
-                #   - log_prob_threshold: present (underscore between log & prob)
-                #   - hotwords: present in recent versions only
-                #   - max_new_tokens: present in recent versions only
-                #
-                # Passing a kwarg the installed version doesn't accept raises
-                # TypeError immediately and crashes transcription. To be robust
-                # across ALL faster-whisper versions, we build the full candidate
-                # dict here, then FILTER it against the actual transcribe()
-                # signature below before the call (see _filter_supported_kwargs).
-                "task": options.task if options.task in ("transcribe", "translate") else "transcribe",
-                "beam_size": options.beam_size,
-                "temperature": temperature,
-                "word_timestamps": options.word_timestamps,
-                "condition_on_previous_tokens": options.condition_on_prev_tokens,
-                "compression_ratio_threshold": options.compression_ratio_threshold,
-                "no_speech_threshold": options.no_speech_threshold,
-                "log_prob_threshold": options.logprob_threshold,
-                "max_new_tokens": options.max_new_tokens,
-            }
-
-            # VAD filter is auto-managed (no UI toggle): ON for long audio,
-            # OFF for short chunks (live mode).
-            if not is_short_chunk:
-                transcribe_kwargs["vad_filter"] = True
-                transcribe_kwargs["vad_parameters"] = {"min_silence_duration_ms": 500}
-            else:
-                transcribe_kwargs["vad_filter"] = False
-
-            # Language hint (None = auto-detect).
-            if options.language and options.language != "auto":
-                transcribe_kwargs["language"] = options.language.lower()
-
-            # Hotwords → initial_prompt (faster-whisper uses initial_prompt to
-            # bias the model toward recognizing specific terms).
-            # Also try the newer `hotwords` parameter if supported.
-            if options.hotwords:
-                transcribe_kwargs["initial_prompt"] = options.hotwords
-                transcribe_kwargs["hotwords"] = options.hotwords
-
-            # NOTE: chunk_length_s and batch_size are accepted in AsrOptions but
-            # are NOT always supported by WhisperModel.transcribe() — they're
-            # filtered out by _filter_supported_kwargs if absent.
-
-            # ── Version-robust filtering ──────────────────────────────────
-            # Only keep kwargs whose name is an actual parameter of the
-            # installed faster-whisper's transcribe() method. This makes the
-            # engine work across ALL faster-whisper versions without crashing
-            # on unsupported parameter names.
-            transcribe_kwargs = self._filter_supported_kwargs(transcribe_kwargs)
-            logger.info(
-                "faster-whisper: transcribe() called with kwargs=%s",
-                list(transcribe_kwargs.keys()),
-            )
-
-            # ── Transcribe with max_new_tokens safety fallback ────────────
-            # Whisper's hard limit is 448 TOTAL tokens (prompt + generated).
-            # If the user set a high max_new_tokens (e.g. 400) AND there's a
-            # prompt (hotwords via initial_prompt, or condition_on_previous_tokens
-            # context), the combined length can exceed 448 and faster-whisper
-            # raises ValueError immediately.
-            #
-            # Strategy: try with the user's max_new_tokens first. If it fails
-            # with the token-limit error, retry WITHOUT max_new_tokens —
-            # faster-whisper will then compute it dynamically as
-            # (max_length - prompt_length), which is always safe.
-            try:
-                segments_iter, info = self._model.transcribe(
-                    audio, **transcribe_kwargs
-                )
-                # faster-whisper returns a generator — materialize it.
-                # (The ValueError surfaces HERE, when the generator runs.)
-                raw_segments = list(segments_iter)
-            except ValueError as e:
-                err_msg = str(e)
-                # Detect the token-limit error specifically.
-                if ("max_new_tokens" in err_msg and "max_length" in err_msg) or \
-                   ("combined length" in err_msg.lower()):
-                    logger.warning(
-                        "faster-whisper: max_new_tokens=%d + prompt exceeded "
-                        "Whisper's 448-token limit. Retrying WITHOUT "
-                        "max_new_tokens (faster-whisper will compute it "
-                        "dynamically). Original error: %s",
-                        transcribe_kwargs.get("max_new_tokens"),
-                        err_msg[:200],
-                    )
-                    retry_kwargs = {
-                        k: v for k, v in transcribe_kwargs.items()
-                        if k != "max_new_tokens"
-                    }
-                    segments_iter, info = self._model.transcribe(
-                        audio, **retry_kwargs
-                    )
-                    raw_segments = list(segments_iter)
-                else:
-                    # Different ValueError — re-raise.
-                    raise
-
-            detected_language = getattr(info, "language", None)
-
             segments: list[TranscriptSegment] = []
-            for seg in raw_segments:
-                text = (seg.text or "").strip()
-                if not text:
-                    continue
-
-                # Convert word-level data to plain dicts.
-                words_list: list[dict] = []
-                if getattr(seg, "words", None):
+            for start, end in self._split_points(audio):
+                offset = start / 16000
+                for seg in self._transcribe_part(audio[start:end], options, cancel):
+                    seg.start += offset
+                    seg.end += offset
                     for w in seg.words:
-                        words_list.append({
-                            "text": w.word.strip(),
-                            "start": float(w.start) if w.start is not None else 0.0,
-                            "end": float(w.end) if w.end is not None else 0.0,
-                            "confidence": float(w.probability) if w.probability is not None else 0.0,
-                        })
-
-                # Per-segment confidence: avg_logprob is log-space, so exp()
-                # converts to a 0.0–1.0 probability. Clamp for safety.
-                avg_logprob = getattr(seg, "avg_logprob", None)
-                if avg_logprob is not None:
-                    try:
-                        confidence = max(0.0, min(1.0, math.exp(float(avg_logprob))))
-                    except (OverflowError, ValueError):
-                        confidence = 0.0
-                else:
-                    confidence = None
-
-                segments.append(TranscriptSegment(
-                    text=text,
-                    start=float(seg.start) if seg.start is not None else 0.0,
-                    end=float(seg.end) if seg.end is not None else 0.0,
-                    words=words_list,
-                    confidence=confidence,
-                    language=detected_language,
-                ))
-
+                        w["start"] += offset
+                        w["end"] += offset
+                    segments.append(seg)
             return segments
-
         except RuntimeError as e:
             if "cancelled" in str(e).lower():
                 raise
-            raise EngineRuntimeError(f"Faster-whisper transcription failed: {e}")
+            raise EngineRuntimeError(f"Faster-whisper transcription failed: {e}") from e
         except Exception as e:
-            raise EngineRuntimeError(f"Faster-whisper transcription failed: {e}")
+            raise EngineRuntimeError(f"Faster-whisper transcription failed: {e}") from e
 
-    def _transcribe_chunked(
-        self,
-        audio: np.ndarray,
-        sample_rate: int,
-        options: AsrOptions,
-        cancel: Optional[CancelToken],
-        chunk_duration_s: float,
-        is_short_chunk: bool,
-    ) -> list[TranscriptSegment]:
-        """Transcribe long audio by splitting into memory-safe chunks.
+    # faster-whisper computes the spectrogram of everything it is given in one
+    # go; 97 minutes needed 1.7 GB for a single array and failed.
+    MAX_PART_S = 1800
+    # The cut is made at the quietest moment of the last seconds of a part.
+    CUT_SEARCH_S = 30
 
-        faster-whisper loads the entire audio into memory for the STFT. For
-        recordings >30 min, this can exceed available RAM. This method splits
-        the audio into 30-min chunks, transcribes each separately, and
-        concatenates the segments with absolute timestamps.
+    @classmethod
+    def _split_points(cls, audio: np.ndarray) -> list[tuple[int, int]]:
+        """(start, end) sample ranges that cover the audio without overlap."""
+        limit, search, win = cls.MAX_PART_S * 16000, cls.CUT_SEARCH_S * 16000, 4800
+        parts, start = [], 0
+        while len(audio) - start > limit:
+            lo = start + limit - search
+            tail = audio[lo:start + limit]
+            n = len(tail) // win
+            energy = np.square(tail[:n * win]).reshape(n, win).mean(axis=1)
+            cut = lo + int(np.argmin(energy)) * win + win // 2
+            parts.append((start, cut))
+            start = cut
+        parts.append((start, len(audio)))
+        return parts
 
-        The chunks overlap by 2 seconds to avoid losing words at boundaries.
-        Duplicate segments in the overlap region are deduplicated by text
-        similarity (if a segment's text is a prefix/suffix of the previous,
-        the shorter one is dropped).
-        """
-        chunk_samples = int(chunk_duration_s * sample_rate)
-        overlap_samples = int(2.0 * sample_rate)  # 2s overlap
-        all_segments: list[TranscriptSegment] = []
-        offset = 0.0
+    @staticmethod
+    def _parse_temperature(value) -> tuple:
+        """"0.0,0.2,0.4" -> (0.0, 0.2, 0.4)."""
+        try:
+            temps = tuple(float(p) for p in str(value or "").split(",") if p.strip())
+        except ValueError:
+            logger.warning("faster-whisper: bad temperature %r, using the default", value)
+            return (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+        return temps or (0.0,)
 
-        total_chunks = (len(audio) + chunk_samples - 1) // chunk_samples
-        logger.info(
-            "faster-whisper: chunking %ds audio into %d chunks (%ds each, 2s overlap)",
-            len(audio) / sample_rate, total_chunks, chunk_duration_s,
-        )
-
-        for i in range(total_chunks):
-            if cancel and cancel.is_cancelled:
-                raise RuntimeError("Cancelled")
-
-            start_sample = i * chunk_samples
-            # Add overlap to the end (except for the last chunk)
-            if i < total_chunks - 1:
-                end_sample = start_sample + chunk_samples + overlap_samples
-            else:
-                end_sample = len(audio)
-            chunk = audio[start_sample:end_sample]
-
-            chunk_duration = len(chunk) / sample_rate
-            logger.info(
-                "faster-whisper: transcribing chunk %d/%d (%.1fs, offset=%.1fs)",
-                i + 1, total_chunks, chunk_duration, offset,
-            )
-
-            # Transcribe this chunk (reuse the main transcribe logic by
-            # calling self.transcribe recursively — but we need to avoid
-            # the chunking check. Call the internal transcription directly.)
-            try:
-                chunk_segments = self._transcribe_single_chunk(
-                    chunk, sample_rate, options, cancel, is_short_chunk,
-                )
-            except Exception as e:
-                logger.error(
-                    "faster-whisper: chunk %d/%d failed: %s", i + 1, total_chunks, e,
-                )
-                raise
-
-            # Adjust timestamps to absolute (offset from the start of the full recording)
-            for seg in chunk_segments:
-                seg.start += offset
-                seg.end += offset
-                # Adjust word timestamps too
-                if seg.words:
-                    for w in seg.words:
-                        if isinstance(w, dict):
-                            if "start" in w:
-                                w["start"] = float(w["start"]) + offset
-                            if "end" in w:
-                                w["end"] = float(w["end"]) + offset
-
-            all_segments.extend(chunk_segments)
-
-            # Move offset to the start of the next chunk (no overlap)
-            offset = (i + 1) * chunk_duration_s
-
-            # Free memory between chunks
-            del chunk
-            import gc
-            gc.collect()
-
-        # Deduplicate segments in overlap regions: if two consecutive segments
-        # have the same text (or one is a prefix of the other), drop the shorter.
-        if len(all_segments) > 1:
-            deduped: list[TranscriptSegment] = [all_segments[0]]
-            for seg in all_segments[1:]:
-                prev = deduped[-1]
-                # If texts are identical or very similar, skip
-                if seg.text.strip() and seg.text.strip() == prev.text.strip():
-                    continue
-                deduped.append(seg)
-            all_segments = deduped
-
-        logger.info(
-            "faster-whisper: chunked transcription complete — %d segments",
-            len(all_segments),
-        )
-        return all_segments
-
-    def _transcribe_single_chunk(
-        self,
-        audio: np.ndarray,
-        sample_rate: int,
-        options: AsrOptions,
-        cancel: Optional[CancelToken],
-        is_short_chunk: bool,
-    ) -> list[TranscriptSegment]:
-        """Transcribe a single chunk without the chunking check.
-
-        This is the same as transcribe() but without the MAX_CHUNK_DURATION_S
-        guard (to avoid infinite recursion). Called by _transcribe_chunked().
-        """
-        # Parse temperature ladder
-        temp_str = (options.temperature or "").strip()
-        if temp_str:
-            try:
-                temperature: tuple = tuple(
-                    float(p.strip())
-                    for p in temp_str.split(",")
-                    if p.strip() != ""
-                )
-                if not temperature:
-                    temperature = (0.0,)
-            except ValueError:
-                temperature = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
-        else:
-            temperature = (0.0,)
-
-        transcribe_kwargs: dict = {
+    def _build_kwargs(self, options: AsrOptions, duration_s: float) -> dict:
+        kwargs: dict = {
             "task": options.task if options.task in ("transcribe", "translate") else "transcribe",
             "beam_size": options.beam_size,
-            "temperature": temperature,
+            "temperature": self._parse_temperature(options.temperature),
             "word_timestamps": options.word_timestamps,
-            "condition_on_previous_tokens": options.condition_on_prev_tokens,
+            # The name in faster-whisper is ..._text. Under any other name the
+            # filter below drops it and the library default (True) applies.
+            "condition_on_previous_text": options.condition_on_prev_tokens,
             "compression_ratio_threshold": options.compression_ratio_threshold,
             "no_speech_threshold": options.no_speech_threshold,
             "log_prob_threshold": options.logprob_threshold,
             "max_new_tokens": options.max_new_tokens,
+            # The VAD filter cuts into speech on short live chunks.
+            "vad_filter": duration_s >= 20.0,
         }
-
-        if not is_short_chunk:
-            transcribe_kwargs["vad_filter"] = True
-            transcribe_kwargs["vad_parameters"] = {"min_silence_duration_ms": 500}
-        else:
-            transcribe_kwargs["vad_filter"] = False
-
+        if kwargs["vad_filter"]:
+            kwargs["vad_parameters"] = {"min_silence_duration_ms": 500}
         if options.language and options.language != "auto":
-            transcribe_kwargs["language"] = options.language.lower()
-
+            kwargs["language"] = options.language.lower()
         if options.hotwords:
-            transcribe_kwargs["initial_prompt"] = options.hotwords
-            transcribe_kwargs["hotwords"] = options.hotwords
+            kwargs["initial_prompt"] = options.hotwords
+            kwargs["hotwords"] = options.hotwords
+        return self._filter_supported_kwargs(kwargs)
 
-        transcribe_kwargs = self._filter_supported_kwargs(transcribe_kwargs)
-
-        # Transcribe with max_new_tokens safety fallback
+    def _transcribe_part(self, audio, options, cancel) -> list[TranscriptSegment]:
+        kwargs = self._build_kwargs(options, len(audio) / 16000)
         try:
-            segments_iter, info = self._model.transcribe(audio, **transcribe_kwargs)
-            raw_segments = list(segments_iter)
+            return self._run_model(audio, kwargs, cancel)
         except ValueError as e:
-            err_msg = str(e)
-            if ("max_new_tokens" in err_msg and "max_length" in err_msg) or \
-               ("combined length" in err_msg.lower()):
-                logger.warning(
-                    "faster-whisper: max_new_tokens + prompt exceeded 448-token "
-                    "limit. Retrying WITHOUT max_new_tokens."
-                )
-                retry_kwargs = {k: v for k, v in transcribe_kwargs.items() if k != "max_new_tokens"}
-                segments_iter, info = self._model.transcribe(audio, **retry_kwargs)
-                raw_segments = list(segments_iter)
-            else:
+            # Prompt + max_new_tokens may exceed Whisper's 448 tokens; without
+            # max_new_tokens faster-whisper works out a safe value itself.
+            msg = str(e).lower()
+            if "max_new_tokens" not in msg and "combined length" not in msg:
                 raise
+            logger.warning("faster-whisper: retrying without max_new_tokens: %s", msg[:200])
+            kwargs.pop("max_new_tokens", None)
+            return self._run_model(audio, kwargs, cancel)
 
-        detected_language = getattr(info, "language", None)
-        segments: list[TranscriptSegment] = []
-        for seg in raw_segments:
+    def _run_model(self, audio, kwargs, cancel) -> list[TranscriptSegment]:
+        segments_iter, info = self._model.transcribe(audio, **kwargs)
+        language = getattr(info, "language", None)
+        out: list[TranscriptSegment] = []
+        # The work happens while iterating, so this is where Cancel can act.
+        for seg in segments_iter:
+            if cancel and cancel.is_cancelled:
+                raise RuntimeError("Cancelled")
             text = (seg.text or "").strip()
             if not text:
                 continue
-            words_list: list[dict] = []
-            if getattr(seg, "words", None):
-                for w in seg.words:
-                    words_list.append({
-                        "text": w.word.strip(),
-                        "start": float(w.start) if w.start is not None else 0.0,
-                        "end": float(w.end) if w.end is not None else 0.0,
-                        "confidence": float(w.probability) if w.probability is not None else 0.0,
-                    })
+            words = [
+                {
+                    "text": w.word.strip(),
+                    "start": float(w.start or 0.0),
+                    "end": float(w.end or 0.0),
+                    "confidence": float(w.probability or 0.0),
+                }
+                for w in (getattr(seg, "words", None) or [])
+            ]
             avg_logprob = getattr(seg, "avg_logprob", None)
+            confidence = None
             if avg_logprob is not None:
-                try:
-                    confidence = max(0.0, min(1.0, math.exp(float(avg_logprob))))
-                except (OverflowError, ValueError):
-                    confidence = 0.0
-            else:
-                confidence = None
-            segments.append(TranscriptSegment(
-                text=text,
-                start=float(seg.start) if seg.start is not None else 0.0,
-                end=float(seg.end) if seg.end is not None else 0.0,
-                words=words_list,
-                confidence=confidence,
-                language=detected_language,
+                confidence = min(1.0, math.exp(min(0.0, float(avg_logprob))))
+            out.append(TranscriptSegment(
+                text=text, start=float(seg.start or 0.0), end=float(seg.end or 0.0),
+                words=words, confidence=confidence, language=language,
             ))
-        return segments
+        return out
 
     def _filter_supported_kwargs(self, kwargs: dict) -> dict:
         """Filter a kwargs dict to only parameters the installed faster-whisper

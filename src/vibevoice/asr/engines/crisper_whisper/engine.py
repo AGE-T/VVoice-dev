@@ -102,7 +102,7 @@ class CrisperWhisperAsrEngine(AsrEngine):
     @property
     def info(self) -> EngineInfo:
         return EngineInfo(
-            name="CrisperWhisper 2.0 Large",
+            name=f"CrisperWhisper 2.0 {self._model_size.capitalize()}",
             version="2.0",
             device=self._device or "cuda",
             supports_batch=True,
@@ -169,7 +169,7 @@ class CrisperWhisperAsrEngine(AsrEngine):
             # Construct the model. compute_type and device go to the CONSTRUCTOR
             # (NOT to transcribe() — that's a common mistake).
             self._model = CrisperWhisperModel(
-                self._model_id,
+                self._local_or_repo(self._model_id),
                 backend=self._backend,
                 compute_type=self._config.compute_type,
                 device=device,
@@ -183,6 +183,16 @@ class CrisperWhisperAsrEngine(AsrEngine):
         except Exception as e:
             logger.exception("CrisperWhisper load failed")
             raise EngineLoadError(f"Failed to load CrisperWhisper: {e}")
+
+    @staticmethod
+    def _local_or_repo(model_id: str) -> str:
+        """The folder filled by the Downloads page if it is complete, else the
+        repo id (which would download the model a second time)."""
+        from ....downloaders.huggingface_downloader import get_model_path
+        path = get_model_path(model_id)
+        complete = (path / "config.json").exists() and any(path.glob("*.safetensors")) \
+            and not any(path.glob(".cache/huggingface/download/*.incomplete"))
+        return str(path) if complete else model_id
 
     def unload(self) -> None:
         """Free model memory."""
@@ -269,8 +279,13 @@ class CrisperWhisperAsrEngine(AsrEngine):
             # TypeError: unexpected keyword argument 'compute_type'.
             mode = getattr(options, "crisperwhisper_mode", None) or self._config.mode
 
+            language = options.language
+            if not language or language == "auto":
+                language = self._detect_language(audio)
+                logger.info("CrisperWhisper: detected language %s", language)
+
             transcribe_kwargs = {
-                "language": options.language if options.language and options.language != "auto" else "en",
+                "language": language,
                 "mode": mode,
                 "word_timestamps": self._config.word_timestamps,
                 "hallucination_mitigation": self._config.hallucination_mitigation,
@@ -311,123 +326,11 @@ class CrisperWhisperAsrEngine(AsrEngine):
             # The API accepts: audio: Union[str, Path, np.ndarray]
             result = self._model.transcribe(audio, **transcribe_kwargs)
 
-            # Convert result to TranscriptSegments
-            segments: list[TranscriptSegment] = []
-
-            # If we have chunks (longform), use them; otherwise create one
-            # segment. NOTE: CrisperWhisper's result.chunks often DON'T have
-            # start/end timestamps populated (they're only emitted in longform
-            # mode with continuation). When chunks lack timestamps, every
-            # segment would otherwise land at [0.0, 1.0] (the per-chunk fallback
-            # below) — and when Pyannote runs diarization it matches segments
-            # to speaker turns by time overlap, so all segments at [0.0, 1.0]
-            # get attributed to the SAME speaker (the one whose turn overlaps
-            # that range). The fix: detect whether chunks carry real
-            # timestamps; if not, distribute the segments proportionally across
-            # the audio duration based on each chunk's text length. This gives
-            # each segment a distinct time range so Pyannote can match them to
-            # different speaker turns. (Issue 1 — Fix-CW-Speakers-UI-Quality.)
-            chunks = getattr(result, "chunks", None)
-            if chunks:
-                # Detect whether any chunk carries a real timestamp. Both
-                # start and end are checked — some variants populate only end.
-                has_timestamps = any(
-                    float(getattr(c, "start", 0.0) or 0.0) > 0
-                    or float(getattr(c, "end", 0.0) or 0.0) > 0
-                    for c in chunks
-                )
-
-                if has_timestamps:
-                    # Chunks have real timestamps — use them directly. Fall
-                    # back to start + 1.0s if a chunk's end is missing/zero
-                    # or end < start (CrisperWhisper can return chunks where
-                    # `end` is None or 0.0, especially for the last chunk).
-                    for chunk in chunks:
-                        text = (getattr(chunk, "text", "") or "").strip()
-                        if not text:
-                            continue
-                        start = float(getattr(chunk, "start", 0.0) or 0.0)
-                        end = float(getattr(chunk, "end", 0.0) or 0.0)
-                        if end <= 0.0 or end < start:
-                            end = start + 1.0  # 1-second fallback
-                        segments.append(TranscriptSegment(
-                            text=text,
-                            start=start,
-                            end=end,
-                            language=getattr(result, "language", None),
-                            confidence=None,
-                        ))
-                else:
-                    # Chunks DON'T have timestamps — distribute proportionally
-                    # across the audio duration based on text length. This is
-                    # CRITICAL for Pyannote speaker attribution: without
-                    # distributed timestamps, all segments overlap at
-                    # [0.0, 1.0] and Pyannote assigns them all to the same
-                    # speaker turn. By spreading them across the full audio
-                    # duration (each segment gets a share proportional to its
-                    # text length), Pyannote can match each segment to a
-                    # different speaker turn.
-                    total_chars = sum(
-                        len((getattr(c, "text", "") or "").strip())
-                        for c in chunks
-                    )
-                    if total_chars <= 0:
-                        total_chars = 1
-                    # Use the real audio duration when available; fall back to
-                    # 1.0s per segment when audio_duration is unknown so the
-                    # segments still get distinct, monotonically-increasing
-                    # time ranges (better than all-zero).
-                    use_duration = audio_duration if audio_duration > 0 else (
-                        float(len([c for c in chunks if (getattr(c, "text", "") or "").strip()])) * 1.0
-                    )
-                    current_time = 0.0
-                    for chunk in chunks:
-                        text = (getattr(chunk, "text", "") or "").strip()
-                        if not text:
-                            continue
-                        seg_duration = (len(text) / total_chars) * use_duration
-                        start = current_time
-                        end = current_time + seg_duration
-                        segments.append(TranscriptSegment(
-                            text=text,
-                            start=start,
-                            end=end,
-                            language=getattr(result, "language", None),
-                            confidence=None,
-                        ))
-                        current_time = end
-            else:
-                # Single segment (short audio)
-                text = (getattr(result, "text", "") or "").strip()
-                if text:
-                    segments.append(TranscriptSegment(
-                        text=text,
-                        start=0.0,
-                        # Use audio_duration if available, else 1.0s fallback.
-                        # Without a valid end, _distribute_words can't assign
-                        # any words to this segment.
-                        end=audio_duration if audio_duration > 0 else 1.0,
-                        language=getattr(result, "language", None),
-                        confidence=None,
-                    ))
-
-            # If word_timestamps=True, populate the words list on each segment.
-            # CrisperWhisper returns a flat result.words list (not per-chunk).
-            # We need to distribute words across segments by time range.
-            words = getattr(result, "words", None)
-            if words and segments:
-                self._distribute_words(segments, words)
-            elif not words and self._config.word_timestamps:
-                # Warn if the user requested word timestamps but the model
-                # didn't return any — helps diagnose why exports show
-                # "Total words: 0". Common causes: the model variant doesn't
-                # support word timestamps, or the transformers backend
-                # silently dropped them.
-                logger.warning(
-                    "CrisperWhisper: word_timestamps=True but result.words "
-                    "is empty/None — word-level timestamps will be missing "
-                    "from the transcript. Check the model variant and backend."
-                )
+            language = getattr(result, "language", None)
+            segments = self._segments_from_words(getattr(result, "words", None), language)
+            if not segments:
+                logger.warning("CrisperWhisper: no word timestamps, using chunk times")
+                segments = self._segments_from_chunks(result, audio_duration, language)
 
             logger.info(
                 "CrisperWhisper: transcribed %d segments, %d words, language=%s",
@@ -445,53 +348,76 @@ class CrisperWhisperAsrEngine(AsrEngine):
         except Exception as e:
             raise EngineRuntimeError(f"CrisperWhisper transcription failed: {e}")
 
-    @staticmethod
-    def _distribute_words(segments: list[TranscriptSegment], words: list) -> None:
-        """Distribute a flat list of WordTimestamp objects across segments.
+    # A segment ends at a sentence end, at a pause, or when it gets long.
+    SEGMENT_PAUSE_S = 0.8
+    SEGMENT_MAX_S = 12.0
 
-        CrisperWhisper returns result.words as a flat list. We assign each word
-        to the segment whose [start, end] range contains the word's start time.
-        
-        Boundary case: if a word's start time exactly equals a segment boundary
-        (e.g. word start=1.0 and seg0.end=1.0, seg1.start=1.0), the word goes
-        to the LATER segment (seg1). This is the correct behavior because the
-        word belongs to the content that starts at that boundary, not the
-        content that ended there.
+    @classmethod
+    def _segments_from_words(cls, words, language) -> list[TranscriptSegment]:
+        """Sentence-sized segments with the real word times.
+
+        One segment per 30 s chunk could carry only one speaker label, which
+        hid every speaker change inside the chunk.
         """
-        for word in words:
-            w_start = float(getattr(word, "start", 0.0) or 0.0)
-            w_end = float(getattr(word, "end", w_start) or w_start)
-            w_text = (getattr(word, "word", "") or "").strip()
+        segments: list[TranscriptSegment] = []
+        current: list[dict] = []
 
-            # Find the segment containing this word.
-            # Use half-open interval [start, end) so that a word at a boundary
-            # goes to the later segment (not the earlier one).
-            best_seg = None
-            for seg in segments:
-                if seg.start <= w_start < seg.end:
-                    best_seg = seg
-                    break
-            
-            # Edge case: the LAST segment's end is inclusive (the last word
-            # might have start == last_seg.end). Check the last segment specially.
-            if best_seg is None and segments:
-                last_seg = segments[-1]
-                if w_start == last_seg.end:
-                    best_seg = last_seg
+        def flush():
+            if current:
+                segments.append(TranscriptSegment(
+                    text=" ".join(w["text"] for w in current),
+                    start=current[0]["start"], end=current[-1]["end"],
+                    words=list(current), language=language, confidence=None,
+                ))
+                current.clear()
 
-            # If no exact match, find the nearest segment
-            if best_seg is None:
-                min_dist = float("inf")
-                for seg in segments:
-                    dist = min(abs(w_start - seg.start), abs(w_start - seg.end))
-                    if dist < min_dist:
-                        min_dist = dist
-                        best_seg = seg
+        for word in words or []:
+            text = (word.word or "").strip()
+            if not text or word.start is None:
+                continue
+            start = float(word.start)
+            end = max(start, float(word.end if word.end is not None else start))
+            if current and (start - current[-1]["end"] > cls.SEGMENT_PAUSE_S
+                            or end - current[0]["start"] > cls.SEGMENT_MAX_S):
+                flush()
+            current.append({"text": text, "start": start, "end": end, "confidence": None})
+            if text.rstrip("\"'”’»)").endswith((".", "!", "?", "…")):
+                flush()
+        flush()
+        return segments
 
-            if best_seg is not None:
-                best_seg.words.append({
-                    "text": w_text,
-                    "start": w_start,
-                    "end": w_end,
-                    "confidence": None,  # CrisperWhisper doesn't expose per-word confidence
-                })
+    @staticmethod
+    def _segments_from_chunks(result, duration, language) -> list[TranscriptSegment]:
+        """Fallback without word times: the chunks (start_sec / end_sec)."""
+        segments = [
+            TranscriptSegment(text=c.text.strip(), start=float(c.start_sec),
+                              end=float(c.end_sec), language=language)
+            for c in (getattr(result, "chunks", None) or []) if (c.text or "").strip()
+        ]
+        text = (getattr(result, "text", "") or "").strip()
+        if not segments and text:
+            segments = [TranscriptSegment(text=text, start=0.0, end=duration or 1.0,
+                                          language=language)]
+        return segments
+
+    def _detect_language(self, audio: np.ndarray) -> str:
+        """Detect the spoken language; CrisperWhisper itself has no "auto".
+
+        Looks at up to three 30 s windows and takes the most probable one.
+        """
+        import torch
+        engine = self._model._engine
+        lang_ids = engine._lang_ids
+        ids = torch.tensor(list(lang_ids.values()), device=engine.device)
+        window = 30 * 16000
+        last = max(0, len(audio) - window)
+        scores = torch.zeros(len(ids), device=engine.device)
+        with torch.no_grad():
+            for start in sorted({0, last // 2, last}):
+                features = engine.extract_features(audio[start:start + window])
+                logits = engine.model(
+                    input_features=features,
+                    decoder_input_ids=torch.tensor([[engine.sot_id]], device=engine.device),
+                ).logits[0, -1]
+                scores += logits[ids].float().softmax(-1)
+        return list(lang_ids)[int(scores.argmax())]

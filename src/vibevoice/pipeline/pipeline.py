@@ -26,7 +26,7 @@ from typing import Optional, Callable
 import numpy as np
 
 from .types import (
-    TranscriptSegment, Conversation, ConversationMetadata, AsrOptions,
+    Conversation, ConversationMetadata, AsrOptions,
     CancelToken, PipelineProgress,
 )
 from .engines import VadEngine, AsrEngine, AlignmentEngine, SpeakerEngine

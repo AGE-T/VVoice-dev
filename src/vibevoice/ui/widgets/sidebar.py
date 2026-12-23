@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QHBoxLayout,
 )
 
-from ..icons import get_icon, get_active_icon, COLOR_INACTIVE, COLOR_ACTIVE, COLOR_HOVER
+from ..icons import get_icon, COLOR_INACTIVE, COLOR_ACTIVE
 
 PAGES = [
     ("home",          "Home",          "home",          "Dashboard — system overview & quick actions"),

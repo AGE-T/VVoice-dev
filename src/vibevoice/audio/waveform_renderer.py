@@ -47,8 +47,7 @@ class WaveformRenderer:
             width: canvas width in pixels
             height: canvas height in pixels
         """
-        from PySide6.QtGui import QColor, QPen, QBrush, QPainterPath
-        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QPen
         
         if width <= 0 or height <= 0 or viewport_end <= viewport_start:
             return
@@ -137,7 +136,7 @@ class WaveformRenderer:
         Currently draws colored background regions for "speaker" markers and
         vertical lines for point markers ("word", "bookmark", "playback_cursor").
         """
-        from PySide6.QtGui import QColor, QPen, QBrush
+        from PySide6.QtGui import QColor, QPen
         from PySide6.QtCore import QRectF
         
         if width <= 0 or viewport_end <= viewport_start:
