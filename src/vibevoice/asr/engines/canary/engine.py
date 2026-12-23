@@ -17,7 +17,7 @@ from ...pipeline_types_bridge import (
     AsrOptions, CancelToken, EngineCapabilities, EngineInfo, TranscriptSegment,
 )
 from ...segments import segments_from_words
-from .chunks import SAMPLE_RATE, make_chunks
+from .chunks import SAMPLE_RATE, make_chunks, quietest_cut
 
 logger = logging.getLogger(__name__)
 
@@ -33,14 +33,28 @@ CAPABILITIES = EngineCapabilities(
 BATCH = 8
 FRAME_S = 0.08                # one encoder frame
 TOKENS_PER_S = 12             # far more than anyone can say
+MIN_SPLIT_S = 6               # a looping piece this long is cut in two
 LANGUAGE_SAMPLES = 16         # chunks that vote on the language
 
-# The same few words, or the same few letters, over and over.
-_LOOP = re.compile(r"(?<!\S)(\S+(?:\s+\S+){0,7})(?:\s+\1){4,}(?!\S)|(\S{1,8}?)\2{7,}", re.IGNORECASE)
+# The same few letters over and over ("hahaha...").
+_LETTERS = re.compile(r"(\S{1,8}?)\1{7,}", re.IGNORECASE)
+
+
+def _repeats_allowed(words: int) -> int:
+    """People do say "nem, nem, nem", but not a whole sentence three times."""
+    return 7 if words == 1 else 4 if words == 2 else 3 if words < 5 else 2
 
 
 def looks_looped(text: str) -> bool:
-    return _LOOP.search(text) is not None
+    """Did the model get stuck repeating itself?"""
+    words = re.findall(r"\w+", text.lower())
+    for size in range(1, min(25, len(words) // 3) + 1):
+        same = 0
+        for a, b in zip(words, words[size:]):
+            same = same + 1 if a == b else 0
+            if same >= size * _repeats_allowed(size):
+                return True
+    return _LETTERS.search(text) is not None
 
 
 class CanaryAsrEngine(AsrEngine):
@@ -170,14 +184,23 @@ class CanaryAsrEngine(AsrEngine):
     def _run_batch(self, pieces, language, target) -> list[list[dict]]:
         """Words of each piece, with times from the start of the piece."""
         inputs, tokens = self._generate(pieces, language, target)
-        looped = [i for i, t in enumerate(tokens) if looks_looped(self._text(t))]
         results = self._timed_words(pieces, inputs, tokens)
-        for i in looped:
-            logger.warning("Canary: repeated text, running a %.1f s piece again",
-                           len(pieces[i]) / SAMPLE_RATE)
-            again, retried = self._generate([pieces[i]], language, target, no_repeat_ngram_size=4)
-            results[i] = self._timed_words([pieces[i]], again, retried)[0]
+        for i, ids in enumerate(tokens):
+            if looks_looped(self._text(ids)):
+                results[i] = self._run_looped(pieces[i], language, target)
         return results
+
+    def _run_looped(self, piece, language, target) -> list[dict]:
+        """The model repeated itself: two shorter pieces nearly always help."""
+        logger.warning("Canary: repeated text, running a %.1f s piece again", len(piece) / SAMPLE_RATE)
+        if len(piece) < MIN_SPLIT_S * SAMPLE_RATE:
+            # Too short to cut. Forbidding repeats can distort a word, so it comes last.
+            inputs, tokens = self._generate([piece], language, target, no_repeat_ngram_size=4)
+            return self._timed_words([piece], inputs, tokens)[0]
+        cut = quietest_cut(piece, 0, len(piece) * 2 // 3)
+        first, second = self._run_batch([piece[:cut], piece[cut:]], language, target)
+        offset = cut / SAMPLE_RATE
+        return first + [{**w, "start": w["start"] + offset, "end": w["end"] + offset} for w in second]
 
     # ── The model itself ────────────────────────────────────────────
     def _inputs(self, pieces, language, target):

@@ -69,6 +69,8 @@ def test_unknown_speech_regions_mean_everything():
 
 @pytest.mark.parametrize("text,expected", [
     ("le " * 40, True), ("jaj " + "nagyon kíváncsi " * 6, True), ("hahahahahahahahahaha", True),
+    ("Jó, várjál, akkor addig elmondom, hogy mi az. " * 3, True),
+    ("nem nem nem nem nem", False),
     ("igen, igen, igen, persze", False), ("Nem, nem, ez nem az, amit nem szeretnék.", False),
     ("", False)])
 def test_loops_are_recognised(text, expected):
@@ -121,3 +123,19 @@ def test_segments_end_at_sentences_pauses_and_length():
 
 def test_languages_match_the_registered_engine():
     assert len(canary.LANGUAGES) == 25 and "hu" in canary.LANGUAGES
+
+
+def test_a_looping_piece_is_cut_and_keeps_its_times():
+    class Looping(CanaryAsrEngine):
+        def _generate(self, pieces, language, target, **extra):
+            return None, [len(p) for p in pieces]
+
+        def _text(self, samples):
+            return "le " * 40 if samples > 12 * SAMPLE_RATE else "rendes"
+
+        def _timed_words(self, pieces, inputs, tokens):
+            return [[{"text": self._text(len(p)), "start": 0.0, "end": 1.0, "confidence": 1.0}] for p in pieces]
+
+    words = Looping()._run_batch([np.ones(20 * SAMPLE_RATE, np.float32)], "hu", "hu")[0]
+    assert [w["text"] for w in words] == ["rendes"] * len(words) and len(words) >= 2
+    assert words[-1]["start"] > 8 and [w["start"] for w in words] == sorted(w["start"] for w in words)
