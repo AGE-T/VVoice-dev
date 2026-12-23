@@ -177,8 +177,8 @@ class PipelineWorker(QThread):
                 fb_err = engine_pool.get_fallback_error(self._mode, "alignment")
                 if fb_err:
                     error_detail, tb = fb_err
-                    logger.error("[wav2vec2] Load failed: %s", error_detail)
-                    logger.error("[wav2vec2] Traceback:\n%s", tb)
+                    logger.error("[alignment] Load failed: %s", error_detail)
+                    logger.error("[alignment] Traceback:\n%s", tb)
                     engine_status["alignment_error"] = error_detail
 
             # Emit the engine status to the UI

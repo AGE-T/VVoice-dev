@@ -38,7 +38,7 @@ def is_blackwell_gpu(gpu_name: str) -> bool:
 def get_recommended_cuda_index(gpu_name: str) -> str:
     if is_blackwell_gpu(gpu_name):
         return "https://download.pytorch.org/whl/cu128"
-    return "https://download.pytorch.org/whl/cu121"
+    return "https://download.pytorch.org/whl/cu126"
 
 
 def torch_cuda_available() -> bool:
@@ -61,7 +61,7 @@ def needs_pytorch_reinstall() -> tuple[bool, str, str]:
 def reinstall_pytorch(index_url: str, on_progress=None) -> bool:
     python_exe = sys.executable
     cmd = [python_exe, "-m", "pip", "install", "--upgrade", "--force-reinstall",
-           "--no-cache-dir", "torch", "--index-url", index_url]
+           "--no-cache-dir", "torch", "torchaudio", "--index-url", index_url]
     if on_progress:
         on_progress("Installing correct PyTorch build...")
     try:
@@ -76,19 +76,6 @@ def reinstall_pytorch(index_url: str, on_progress=None) -> bool:
     except Exception as e:
         if on_progress:
             on_progress(f"Error: {e}")
-        return False
-
-
-def reinstall_bitsandbytes(on_progress=None) -> bool:
-    if on_progress:
-        on_progress("Upgrading bitsandbytes...")
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--upgrade",
-             "bitsandbytes", "--only-binary", ":all:"],
-            capture_output=True, text=True, timeout=300)
-        return result.returncode == 0
-    except Exception:
         return False
 
 
@@ -108,8 +95,6 @@ def ensure_correct_pytorch(on_progress=None) -> bool:
     success = reinstall_pytorch(index_url, on_progress)
 
     if success:
-        if is_blackwell_gpu(gpu_name):
-            reinstall_bitsandbytes(on_progress)
         if torch_cuda_available():
             if on_progress:
                 on_progress("CUDA is now available!")

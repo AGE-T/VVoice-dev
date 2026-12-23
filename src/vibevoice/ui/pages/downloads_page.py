@@ -645,7 +645,7 @@ class DownloadsPage(BasePage):
         reply = QMessageBox.warning(
             self, "Clear Cache",
             f"Delete ALL cached model files in:\n{d}\n\n"
-            "This removes Whisper, wav2vec2, and Pyannote caches. "
+            "This removes Whisper and Pyannote caches. "
             "They will be re-downloaded on next pipeline run.\n\n"
             "Continue?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,

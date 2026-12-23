@@ -95,20 +95,12 @@ def get_transformers_version() -> str:
     except Exception:
         return "Not installed"
 
-def get_bitsandbytes_version() -> str:
-    try:
-        import bitsandbytes
-        return bitsandbytes.__version__
-    except Exception:
-        return "Not installed"
-
 def get_system_summary() -> dict:
     pytorch = get_pytorch_info()
     return {
         "python_version": get_python_version(), "app_version": get_app_version(),
         "platform": platform.platform(), "cpu": get_cpu_info(), "ram": get_ram_info(),
         "pytorch": pytorch, "transformers": get_transformers_version(),
-        "bitsandbytes": get_bitsandbytes_version(),
         "gpu_name": pytorch.get("gpu_name", "N/A"),
         "cuda_available": pytorch.get("cuda_available", False),
         "cuda_version": pytorch.get("cuda_version", "N/A"),

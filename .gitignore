@@ -1,3 +1,24 @@
 __pycache__/
 *.py[cod]
+.pytest_cache/
 venv/
+python/
+dist/
+
+# Recordings and transcripts are private: never in git
+*.mp3
+*.wav
+*.m4a
+*.mp4
+*.mkv
+*.srt
+/*.json
+/*.txt
+/*.md
+!/README.md
+!/README_HU.md
+!/CHANGELOG.md
+!/requirements.txt
+!/requirements-dev.txt
+vibevoice-diagnostics-*.txt
+unins000.*

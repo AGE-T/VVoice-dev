@@ -12,13 +12,16 @@ This module:
   1. Checks if torch.cuda.is_available() is True
   2. If not, checks nvidia-smi for an NVIDIA GPU
   3. If an NVIDIA GPU is present, AUTO-INSTALLS the correct PyTorch build
-     (cu128 for Blackwell, cu121 for others) and verifies CUDA works
+     (cu128 for Blackwell, cu126 for others) and verifies CUDA works
   4. If no NVIDIA GPU at all, raises NoGpuError ("requires an NVIDIA GPU")
   5. NEVER returns "cpu" — always "cuda" or raises
 """
 from __future__ import annotations
 import subprocess, shutil, sys
 from typing import Optional
+
+from .pytorch_installer import (get_recommended_cuda_index, is_blackwell_gpu,
+                                reinstall_pytorch, torch_cuda_available)
 
 
 class CudaIncompatibilityError(RuntimeError):
@@ -27,16 +30,6 @@ class CudaIncompatibilityError(RuntimeError):
 
 class NoGpuError(RuntimeError):
     """Raised when no NVIDIA GPU is detected — models cannot run on CPU."""
-
-
-def is_blackwell_gpu(gpu_name: str) -> bool:
-    name = gpu_name.upper()
-    if "RTX 50" in name:
-        return True
-    for tag in ["GB200", "GB202", "GB203", "GB205", "GB206", "GB207", "B100", "B200"]:
-        if tag in name:
-            return True
-    return False
 
 
 def get_gpu_name() -> Optional[str]:
@@ -55,33 +48,9 @@ def get_gpu_name() -> Optional[str]:
 
 
 def _auto_install_pytorch(gpu_name: str) -> bool:
-    """Auto-install the correct PyTorch CUDA build for the given GPU."""
-    if is_blackwell_gpu(gpu_name):
-        index_url = "https://download.pytorch.org/whl/cu128"
-    else:
-        index_url = "https://download.pytorch.org/whl/cu121"
-
-    cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "--force-reinstall",
-           "--no-cache-dir", "torch", "--index-url", index_url]
-    try:
-        subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-    except Exception:
-        pass
-
-    if is_blackwell_gpu(gpu_name):
-        try:
-            subprocess.run(
-                [sys.executable, "-m", "pip", "install", "--upgrade",
-                 "bitsandbytes", "--only-binary", ":all:"],
-                capture_output=True, text=True, timeout=300)
-        except Exception:
-            pass
-
-    try:
-        import torch
-        return torch.cuda.is_available()
-    except Exception:
-        return False
+    """Install the PyTorch build that matches the graphics card."""
+    return (reinstall_pytorch(get_recommended_cuda_index(gpu_name))
+            and torch_cuda_available())
 
 
 def get_device() -> str:
@@ -141,8 +110,8 @@ def validate_cuda_compatibility() -> None:
         index_url = "https://download.pytorch.org/whl/cu128"
         family_note = "RTX 50-series (Blackwell) GPUs require the cu128 PyTorch build."
     else:
-        index_url = "https://download.pytorch.org/whl/cu121"
-        family_note = "For most GPUs the cu121 build is the safest choice."
+        index_url = "https://download.pytorch.org/whl/cu126"
+        family_note = "For most GPUs the cu126 build is the safest choice."
 
     raise CudaIncompatibilityError(
         f"NVIDIA GPU '{gpu_name}' (Compute Capability {cc}) is not supported "

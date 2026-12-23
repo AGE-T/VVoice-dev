@@ -12,16 +12,6 @@ Uses model `deepdml/faster-whisper-large-v3-turbo-ct2` (community CT2 conversion
 of whisper-large-v3-turbo). The CT2 cache dir is separate from the HF cache
 (`models_ct2` vs `models`) so the two don't collide.
 
-The torchcodec blocking shim from whisper_asr_engine.py is intentionally NOT
-repeated here — faster-whisper doesn't import transformers, so it doesn't
-trigger the torchcodec probe.
-
-V2.2 (ModularASR-Registry-Capabilities): this file was MOVED here from
-``pipeline/adapters/faster_whisper_asr_engine.py`` (which is now a thin re-export
-shim). The move makes faster-whisper a first-class member of the pluggable
-ASR engine registry under ``asr/engines/`` — adding a new engine (CrisperWhisper,
-etc.) is now just "create a sibling package + register". EnginePool calls
-``AsrEngineRegistry.create("faster_whisper")`` instead of hardcoding this class.
 """
 from __future__ import annotations
 

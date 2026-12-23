@@ -498,9 +498,8 @@ class _DiagnosticsWorker(QObject):
                 continue
 
         # Also include pipeline-side HF caches that aren't ASR models
-        # (wav2vec2 alignment, pyannote diarization).
+        # (pyannote diarization).
         for repo_id in (
-            "jonatasgrosman/wav2vec2-large-xlsr-53-hungarian",
             "pyannote/speaker-diarization-3.1",
             "pyannote/segmentation-3.0",
         ):
